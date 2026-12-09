@@ -1,0 +1,304 @@
+{
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "computerID": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "domainName": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "serialNumber": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "systemUUID": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "manufacturer": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "chassisType": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "isVirtual": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "ipAddress": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "macAddresses": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "eidFirstSeen": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "eidLastSeen": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "lastLoggedInUser": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "primaryUser": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "email"
+      ],
+      "additionalProperties": true
+    },
+    "os": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "platform": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "generation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "platform",
+        "generation"
+      ],
+      "additionalProperties": true
+    },
+    "sentinel": {
+      "type": "object",
+      "properties": {
+        "windowsDefender": {
+          "type": "object",
+          "properties": {
+            "installed": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "antivirusEnabled": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "antiSpywareEnabled": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "healthy": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "antivirusSignatureUpdateAge": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "clientVersion": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "processEnabled": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "quickScanAge": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "installed",
+            "antivirusEnabled",
+            "antiSpywareEnabled",
+            "healthy",
+            "antivirusSignatureUpdateAge",
+            "clientVersion",
+            "processEnabled",
+            "quickScanAge"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "windowsDefender"
+      ],
+      "additionalProperties": true
+    },
+    "isEncrypted": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "diskEncryptionStatus": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "firewallStatus": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "screenSaverActive": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "screenLockTimeout": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "osAutoUpdate": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "antivirusRegistered": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "computerID",
+    "domainName",
+    "serialNumber",
+    "systemUUID",
+    "manufacturer",
+    "model",
+    "chassisType",
+    "isVirtual",
+    "ipAddress",
+    "macAddresses",
+    "eidFirstSeen",
+    "eidLastSeen",
+    "lastLoggedInUser",
+    "primaryUser",
+    "os",
+    "sentinel",
+    "isEncrypted",
+    "diskEncryptionStatus",
+    "firewallStatus",
+    "screenSaverActive",
+    "screenLockTimeout",
+    "osAutoUpdate",
+    "antivirusRegistered"
+  ],
+  "additionalProperties": true
+}
