@@ -20,6 +20,17 @@ SENSOR_ENV_DEFAULTS: Mapping[str, str | None] = {
 }
 
 
+SENSOR_FIELD_NAMES = (
+    "diskEncryptionStatus",
+    "firewallStatus",
+    "screenSaverActive",
+    "antivirusRegistered",
+    "screenLockTimeout",
+    "osAutoUpdate",
+)
+OPTIONAL_FIELD_GROUPS = frozenset({"isEncrypted", "primaryUser", "sentinel"})
+
+
 @dataclass(frozen=True)
 class SensorNames:
     disk_encryption: str | None
@@ -29,16 +40,19 @@ class SensorNames:
     screen_lock_timeout: str | None
     auto_update: str | None
 
-    def configured(self) -> list[str]:
-        names = [
+    def by_field(self) -> dict[str, str | None]:
+        names = (
             self.disk_encryption,
             self.firewall,
             self.screen_saver,
             self.antivirus,
             self.screen_lock_timeout,
             self.auto_update,
-        ]
-        return [name for name in names if name]
+        )
+        return dict(zip(SENSOR_FIELD_NAMES, names, strict=True))
+
+    def configured(self) -> list[str]:
+        return [name for name in self.by_field().values() if name]
 
 
 @dataclass(frozen=True)
@@ -47,6 +61,8 @@ class TaniumConfig:
     api_token: str = field(repr=False)
     page_size: int
     sensors: SensorNames
+    skip_fields: frozenset[str]
+    allow_empty_fields: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -69,6 +85,14 @@ def load_tanium_config(env: Mapping[str, str]) -> TaniumConfig:
         api_token=values["TANIUM_API_TOKEN"],
         page_size=_page_size(env.get("TANIUM_PAGE_SIZE")),
         sensors=_sensor_names(env),
+        skip_fields=_name_set(
+            env.get("TANIUM_SKIP_FIELDS"), OPTIONAL_FIELD_GROUPS, "TANIUM_SKIP_FIELDS"
+        ),
+        allow_empty_fields=_name_set(
+            env.get("TANIUM_ALLOW_EMPTY_FIELDS"),
+            frozenset(SENSOR_FIELD_NAMES),
+            "TANIUM_ALLOW_EMPTY_FIELDS",
+        ),
     )
 
 
@@ -110,6 +134,14 @@ def _origin(value: str, name: str) -> str:
     ):
         raise ConfigError(f"{name} must be an https origin without a path, got {value!r}")
     return f"https://{parsed.netloc}"
+
+
+def _name_set(raw: str | None, allowed: frozenset[str], variable: str) -> frozenset[str]:
+    names = frozenset(part.strip() for part in (raw or "").split(",") if part.strip())
+    unknown = sorted(names - allowed)
+    if unknown:
+        raise ConfigError(f"{variable} has unknown names {unknown}; allowed: {sorted(allowed)}")
+    return names
 
 
 def _numeric_id(value: str, name: str) -> str:

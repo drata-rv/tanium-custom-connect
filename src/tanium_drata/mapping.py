@@ -50,7 +50,7 @@ class GapLog:
 
 def map_endpoints(nodes: Iterable[Mapping[str, Any]], sensors: SensorNames) -> list[DeviceRecord]:
     gaps = GapLog()
-    for field_name, sensor in _sensor_fields(sensors).items():
+    for field_name, sensor in sensors.by_field().items():
         if sensor is None:
             gaps.unconfigured(field_name)
     records = [_map_node(node, sensors, gaps) for node in nodes]
@@ -228,17 +228,6 @@ def _column_values(column: Mapping[str, Any], sensor_name: str) -> list[str]:
     if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
         raise MappingError(f"sensor {sensor_name!r}: values must be a list of text")
     return values
-
-
-def _sensor_fields(sensors: SensorNames) -> dict[str, str | None]:
-    return {
-        "diskEncryptionStatus": sensors.disk_encryption,
-        "firewallStatus": sensors.firewall,
-        "screenSaverActive": sensors.screen_saver,
-        "screenLockTimeout": sensors.screen_lock_timeout,
-        "osAutoUpdate": sensors.auto_update,
-        "antivirusRegistered": sensors.antivirus,
-    }
 
 
 def _reading(

@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import signal
 from collections.abc import Callable
 from typing import Any
 
@@ -43,7 +44,8 @@ def test_dry_run_prints_one_envelope_per_batch_and_calls_no_drata_endpoint(
     assert len(lines) == 1
     envelope = json.loads(lines[0])
     assert [record["id"] for record in envelope["data"]] == ["100001", "100002", "100003", "100004"]
-    assert all("drata" not in call.request.url for call in mock_http.calls)
+    assert mock_http.calls
+    assert all(call.request.url == TANIUM_URL for call in mock_http.calls)
 
 
 def test_dry_run_needs_no_drata_variables(
@@ -150,3 +152,52 @@ def test_secrets_are_never_logged(
         main(["-v"])
     assert "token-test-0001" not in caplog.text
     assert "test-drata-key" not in caplog.text
+
+
+def test_bootstrap_report_includes_read_only_probes(
+    live_env: dict[str, str],
+    mock_http: responses.RequestsMock,
+    schema: dict[str, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    drata = FakeDrata(schema)
+    drata.existing_total = 12
+    drata.in_progress = ["sync-20200101T000000"]
+    drata.install(mock_http)
+    assert main(["bootstrap"]) == EXIT_OK
+    resource = json.loads(capsys.readouterr().out)["resources"][0]
+    assert resource["recordCount"] == 12
+    assert resource["inProgressSessions"] == ["sync-20200101T000000"]
+
+
+def test_bootstrap_surfaces_an_unexpected_list_shape_without_writing(
+    live_env: dict[str, str],
+    mock_http: responses.RequestsMock,
+    schema: dict[str, Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    drata = FakeDrata(schema)
+    drata.broken_list_shape = True
+    drata.install(mock_http)
+    with caplog.at_level(logging.ERROR):
+        assert main(["bootstrap"]) == EXIT_FAILURE
+    assert "totalCount" in caplog.text
+    assert {call.request.method for call in mock_http.calls} == {"GET"}
+
+
+def test_sigterm_handler_exits_non_zero_and_is_restored(
+    live_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+
+    def fake_sync(*args: Any) -> int:
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return 0
+
+    before = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr("tanium_drata.cli.run_sync", fake_sync)
+    assert main([]) == EXIT_OK
+    with pytest.raises(SystemExit) as caught:
+        seen[0](signal.SIGTERM, None)
+    assert caught.value.code == EXIT_FAILURE
+    assert signal.getsignal(signal.SIGTERM) == before

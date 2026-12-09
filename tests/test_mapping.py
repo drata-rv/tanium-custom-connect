@@ -197,3 +197,9 @@ def test_malformed_sensor_columns_fail_loudly(
     nodes[0]["sensorReadings"]["columns"].append(column)
     with pytest.raises(MappingError):
         map_endpoints(nodes, sensors)
+
+
+def test_every_sensor_field_name_is_a_payload_key(records: dict[str, DeviceRecord]) -> None:
+    from tanium_drata.config import SENSOR_FIELD_NAMES
+
+    assert set(SENSOR_FIELD_NAMES) <= set(records["100001"].to_payload())

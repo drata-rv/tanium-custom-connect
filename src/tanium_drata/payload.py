@@ -1,7 +1,6 @@
 import hashlib
 import json
 import logging
-from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -34,7 +33,7 @@ def load_schema(path: Path) -> dict[str, Any]:
     try:
         schema: dict[str, Any] = json.loads(path.read_text())
     except (OSError, ValueError) as exc:
-        raise ConfigError(f"cannot read JSON schema at {path}: {exc}") from exc
+        raise ConfigError(f"cannot read JSON schema at {path}: {exc}; pass --schema") from exc
     return schema
 
 
@@ -61,13 +60,6 @@ def validate_payloads(payloads: Sequence[Payload], schema: Mapping[str, Any]) ->
 def _describe_violation(payload: Payload, error: ValidationError) -> str:
     location = "/".join(str(part) for part in error.absolute_path)
     return f"record {payload.get('id')!r} at /{location}: {error.message}"
-
-
-def assert_unique_ids(payloads: Sequence[Payload]) -> None:
-    counts = Counter(payload["id"] for payload in payloads)
-    duplicates = sorted(record_id for record_id, count in counts.items() if count > 1)
-    if duplicates:
-        raise SchemaMismatchError(f"duplicate record ids: {', '.join(duplicates[:10])}")
 
 
 def batches(payloads: Sequence[Payload]) -> Iterator[list[Payload]]:

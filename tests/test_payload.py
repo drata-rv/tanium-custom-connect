@@ -6,7 +6,6 @@ import pytest
 from tanium_drata import payload as payload_module
 from tanium_drata.errors import ConfigError, GuardError, SchemaMismatchError
 from tanium_drata.payload import (
-    assert_unique_ids,
     batches,
     load_schema,
     schema_hash,
@@ -65,15 +64,6 @@ def test_invalid_schema_is_reported() -> None:
         validate_payloads([record(1)], {"type": "nonsense"})
 
 
-def test_duplicate_ids_fail() -> None:
-    with pytest.raises(SchemaMismatchError, match="duplicate record ids: 1"):
-        assert_unique_ids([record(1), record(2), record(1)])
-
-
-def test_unique_ids_pass() -> None:
-    assert_unique_ids([record(1), record(2)])
-
-
 def test_batches_split_by_record_count(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(payload_module, "MAX_BATCH_RECORDS", 3)
     sizes = [len(batch) for batch in batches([record(n) for n in range(7)])]
@@ -117,4 +107,9 @@ def test_load_schema_reads_json(tmp_path: Path) -> None:
 
 def test_load_schema_reports_missing_file(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="cannot read JSON schema"):
+        load_schema(tmp_path / "absent.json")
+
+
+def test_missing_schema_error_points_at_the_schema_option(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="--schema"):
         load_schema(tmp_path / "absent.json")

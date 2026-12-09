@@ -2,9 +2,11 @@ import argparse
 import json
 import logging
 import os
+import signal
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from types import FrameType
 
 from tanium_drata.config import load_drata_config, load_drata_target, load_tanium_config
 from tanium_drata.errors import ConfigError, ConnectorError
@@ -61,6 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
+    previous_handler = signal.signal(signal.SIGTERM, _exit_on_sigterm)
     try:
         return _dispatch(args)
     except ConfigError as exc:
@@ -69,6 +72,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ConnectorError as exc:
         logger.error("%s failed: %s", args.command, exc)
         return EXIT_FAILURE
+    finally:
+        signal.signal(signal.SIGTERM, previous_handler)
+
+
+def _exit_on_sigterm(signal_number: int, frame: FrameType | None) -> None:
+    raise SystemExit(EXIT_FAILURE)
 
 
 def _dispatch(args: argparse.Namespace) -> int:

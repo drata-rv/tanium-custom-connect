@@ -7,9 +7,9 @@ import pytest
 import requests
 import responses
 
-from tanium_drata.config import TaniumConfig, load_tanium_config
+from tanium_drata.config import OPTIONAL_FIELD_GROUPS, TaniumConfig, load_tanium_config
 from tanium_drata.errors import TaniumError, TransportError
-from tanium_drata.tanium import GATEWAY_PATH, TaniumClient, build_query
+from tanium_drata.tanium import GATEWAY_PATH, OPTIONAL_FIELDS, TaniumClient, build_query
 
 URL = "https://example-api.cloud.tanium.com" + GATEWAY_PATH
 
@@ -76,11 +76,19 @@ def test_hasnextpage_without_cursor_fails(
 def test_repeated_cursor_fails_instead_of_looping(
     config: TaniumConfig, load_fixture: Callable[[str], Any]
 ) -> None:
-    page = load_fixture("tanium_endpoints_page1.json")
-    for _ in range(3):
-        responses.post(URL, json=page)
+    page = json.dumps(load_fixture("tanium_endpoints_page1.json"))
+    calls = []
+
+    def serve(request: Any) -> tuple[int, dict[str, str], str]:
+        calls.append(request)
+        if len(calls) > 4:
+            raise RuntimeError("pagination kept requesting the same cursor")
+        return 200, {}, page
+
+    responses.add_callback(responses.POST, URL, callback=serve, content_type="application/json")
     with pytest.raises(TaniumError, match="did not advance"):
         TaniumClient(config).fetch_endpoint_nodes()
+    assert len(calls) == 2
 
 
 @responses.activate
@@ -192,4 +200,66 @@ def test_malformed_pages_fail_with_a_tanium_error(
 ) -> None:
     responses.post(URL, json=page)
     with pytest.raises(TaniumError):
+        TaniumClient(config).fetch_endpoint_nodes()
+
+
+def test_optional_field_groups_match_the_config_names() -> None:
+    assert set(OPTIONAL_FIELDS) == OPTIONAL_FIELD_GROUPS
+
+
+def test_query_includes_optional_groups_by_default() -> None:
+    query = build_query([])
+    assert "isEncrypted" in query
+    assert "primaryUser { name email }" in query
+    assert "windowsDefender" in query
+
+
+def test_skipped_groups_are_left_out_of_the_query() -> None:
+    query = build_query([], frozenset({"sentinel", "isEncrypted"}))
+    assert "windowsDefender" not in query
+    assert "isEncrypted" not in query
+    assert "primaryUser { name email }" in query
+
+
+@responses.activate
+def test_skip_fields_reach_the_request(
+    env: dict[str, str], load_fixture: Callable[[str], Any]
+) -> None:
+    env["TANIUM_SKIP_FIELDS"] = "sentinel"
+    responses.post(URL, json=load_fixture("tanium_endpoints_page2_last.json"))
+    TaniumClient(load_tanium_config(env)).fetch_endpoint_nodes()
+    assert "windowsDefender" not in sent_bodies()[0]["query"]
+
+
+@responses.activate
+def test_node_without_id_fails_with_a_tanium_error(config: TaniumConfig) -> None:
+    page = {
+        "data": {
+            "endpoints": {"edges": [{"node": {"name": "x"}}], "pageInfo": {"hasNextPage": False}}
+        }
+    }
+    responses.post(URL, json=page)
+    with pytest.raises(TaniumError, match="without a node id"):
+        TaniumClient(config).fetch_endpoint_nodes()
+
+
+@responses.activate
+def test_dropped_duplicates_are_logged(
+    config: TaniumConfig, load_fixture: Callable[[str], Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    page1 = load_fixture("tanium_endpoints_page1.json")
+    page2 = load_fixture("tanium_endpoints_page2_last.json")
+    page2["data"]["endpoints"]["edges"].append(page1["data"]["endpoints"]["edges"][0])
+    responses.post(URL, json=page1)
+    responses.post(URL, json=page2)
+    with caplog.at_level(logging.WARNING):
+        TaniumClient(config).fetch_endpoint_nodes()
+    assert "dropped 1 duplicate endpoint rows" in caplog.text
+
+
+@responses.activate
+def test_persistent_http_500_suggests_a_lower_page_size(config: TaniumConfig) -> None:
+    for _ in range(3):
+        responses.post(URL, status=500, body="boom")
+    with pytest.raises(TaniumError, match="lower TANIUM_PAGE_SIZE"):
         TaniumClient(config).fetch_endpoint_nodes()

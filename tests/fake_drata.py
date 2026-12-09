@@ -29,6 +29,10 @@ class FakeDrata:
         self.fail_upload_status = 400
         self.fail_complete_with: int | None = None
         self.fail_cancel = False
+        self.interrupt_on_upload = False
+        self.complete_raw_body: str | None = None
+        self.complete_status = "ACTIVE"
+        self.broken_list_shape = False
         self.staged_override: int | None = None
         self.uploads: list[list[dict[str, Any]]] = []
         self.staged: dict[str, list[dict[str, Any]]] = {}
@@ -68,6 +72,8 @@ class FakeDrata:
         return 200, {}, json.dumps(body)
 
     def _records(self, request: Any) -> Reply:
+        if self.broken_list_shape:
+            return 200, {}, json.dumps({"items": [], "meta": {}})
         session_id = request.params.get("sessionId")
         if session_id is None:
             count = self.existing_total
@@ -84,6 +90,8 @@ class FakeDrata:
     def _upload(self, request: Any) -> Reply:
         batch = json.loads(request.body)["data"]
         self.uploads.append(batch)
+        if self.interrupt_on_upload:
+            raise KeyboardInterrupt
         if self.fail_uploads_from is not None and len(self.uploads) >= self.fail_uploads_from:
             body = {"statusCode": self.fail_upload_status, "message": "Bad batch"}
             return self.fail_upload_status, {}, json.dumps(body)
@@ -112,7 +120,9 @@ class FakeDrata:
             if self.fail_complete_with:
                 return self.fail_complete_with, {}, json.dumps({"message": "completion failed"})
             self.completed = session_id
-        body = {"sessionId": session_id, "action": action, "connectionId": 42, "resourceId": 7}
+            if self.complete_raw_body is not None:
+                return 200, {}, self.complete_raw_body
+        body = {"sessionId": session_id, "action": action, "status": self.complete_status}
         return 200, {}, json.dumps(body)
 
     def _direct(self, request: Any) -> Reply:

@@ -17,7 +17,7 @@ from tanium_drata.config import (
 )
 from tanium_drata.errors import ConnectorError, DrataError, GuardError, SchemaMismatchError
 from tanium_drata.payload import DEFAULT_SCHEMA_PATH, load_schema, schema_hash
-from tanium_drata.sync import describe_connection, run_dry_run, run_sync
+from tanium_drata.sync import describe_connection, empty_posture_fields, run_dry_run, run_sync
 
 ENDPOINT_IDS = ["100001", "100002", "100003", "100004"]
 
@@ -257,7 +257,8 @@ def test_dry_run_returns_validated_batches_and_never_touches_drata(
 ) -> None:
     batches = run_dry_run(configs[0], DEFAULT_SCHEMA_PATH)
     assert [record["id"] for batch in batches for record in batch] == ENDPOINT_IDS
-    assert all("drata" not in call.request.url for call in mock_http.calls)
+    assert mock_http.calls
+    assert all(call.request.url == TANIUM_URL for call in mock_http.calls)
 
 
 def test_dry_run_fails_on_schema_mismatch(
@@ -275,7 +276,116 @@ def test_describe_connection_reports_ids_and_schema_hash(
     report = describe_connection(configs[1])
     assert report["connectionId"] == 42
     assert report["resources"] == [
-        {"id": 7, "name": "Example Devices", "schemaSha256": schema_hash(schema)}
+        {
+            "id": 7,
+            "name": "Example Devices",
+            "schemaSha256": schema_hash(schema),
+            "recordCount": 0,
+            "inProgressSessions": [],
+        }
     ]
     assert drata.actions == []
     assert drata.uploads == []
+
+
+def with_extra_sensor(env: dict[str, str], schema: dict[str, Any], **settings: str) -> Any:
+    env["TANIUM_SENSOR_AUTO_UPDATE"] = "Example Auto Update Policy"
+    env.update(settings)
+    env["DRATA_EXPECTED_SCHEMA_HASH"] = schema_hash(schema)
+    return load_tanium_config(env), load_drata_config(env), load_drata_target(env)
+
+
+def test_sensor_field_null_on_every_endpoint_is_refused_and_nothing_is_written(
+    env: dict[str, str], schema: dict[str, Any], drata: FakeDrata, tanium: None
+) -> None:
+    configs = with_extra_sensor(env, schema)
+    with pytest.raises(GuardError, match="osAutoUpdate null on all 4 endpoints"):
+        sync(configs)
+    assert drata.uploads == []
+    assert drata.actions == []
+
+
+def test_empty_field_can_be_acknowledged_in_configuration(
+    env: dict[str, str], schema: dict[str, Any], drata: FakeDrata, tanium: None
+) -> None:
+    configs = with_extra_sensor(env, schema, TANIUM_ALLOW_EMPTY_FIELDS="osAutoUpdate")
+    assert sync(configs) == len(ENDPOINT_IDS)
+    assert drata.completed is not None
+
+
+def test_unconfigured_sensor_fields_are_not_treated_as_empty(
+    configs: Any, drata: FakeDrata, tanium: None
+) -> None:
+    assert sync(configs) == len(ENDPOINT_IDS)
+
+
+def test_empty_fields_are_listed_by_name(env: dict[str, str], schema: dict[str, Any]) -> None:
+    tanium_config = with_extra_sensor(env, schema)[0]
+    payloads = [
+        {
+            "osAutoUpdate": None,
+            "firewallStatus": ["x"],
+            "diskEncryptionStatus": ["x"],
+            "screenSaverActive": None,
+            "antivirusRegistered": ["x"],
+            "screenLockTimeout": None,
+        }
+    ]
+    assert empty_posture_fields(payloads, tanium_config) == ["screenSaverActive", "osAutoUpdate"]
+
+
+def test_dry_run_warns_about_empty_fields_but_still_returns_the_payload(
+    env: dict[str, str], schema: dict[str, Any], tanium: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    tanium_config = with_extra_sensor(env, schema)[0]
+    with caplog.at_level(logging.WARNING):
+        batches = run_dry_run(tanium_config, DEFAULT_SCHEMA_PATH)
+    assert len(batches[0]) == len(ENDPOINT_IDS)
+    assert "osAutoUpdate is null on every endpoint" in caplog.text
+
+
+def test_oversize_record_fails_before_any_session_is_opened(
+    configs: Any, drata: FakeDrata, tanium: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(payload_module, "MAX_BATCH_BYTES", 200)
+    with pytest.raises(GuardError, match="over the batch limit"):
+        sync(configs)
+    assert drata.uploads == []
+    assert drata.actions == []
+
+
+def test_interrupt_during_upload_cancels_the_session(
+    configs: Any, drata: FakeDrata, tanium: None
+) -> None:
+    drata.interrupt_on_upload = True
+    with pytest.raises(KeyboardInterrupt):
+        sync(configs)
+    assert drata.action_names == ["cancel"]
+    assert drata.completed is None
+
+
+def test_completion_lock_that_never_clears_fails_and_cancels(
+    configs: Any, drata: FakeDrata, tanium: None
+) -> None:
+    drata.fail_complete_with = 409
+    with pytest.raises(DrataError, match="HTTP 409"):
+        sync(configs)
+    assert drata.action_names == ["complete"] * 6 + ["cancel"]
+
+
+def test_lost_completion_response_reports_failure_and_warns_it_may_have_completed(
+    configs: Any, drata: FakeDrata, tanium: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    drata.complete_raw_body = "<html>gateway</html>"
+    drata.fail_cancel = True
+    with caplog.at_level(logging.ERROR), pytest.raises(DrataError, match="not JSON"):
+        sync(configs)
+    assert drata.completed is not None
+    assert "maybe already completed" in caplog.text
+
+
+def test_non_active_completion_status_cancels(configs: Any, drata: FakeDrata, tanium: None) -> None:
+    drata.complete_status = "IN_PROGRESS"
+    with pytest.raises(DrataError, match="completion returned status"):
+        sync(configs)
+    assert drata.action_names == ["complete", "cancel"]

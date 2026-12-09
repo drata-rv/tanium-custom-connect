@@ -22,7 +22,7 @@ RETRY_POLICY = RetryPolicy(
     fixed_waits={503: 60.0},
 )
 
-ENDPOINT_FIELDS = """
+BASE_FIELDS = """
         id
         computerID
         name
@@ -33,24 +33,29 @@ ENDPOINT_FIELDS = """
         model
         chassisType
         isVirtual
-        isEncrypted
         ipAddress
         macAddresses
         eidFirstSeen
         eidLastSeen
         lastLoggedInUser
-        primaryUser { name email }
         os { name platform generation }
-        sentinel {
-          windowsDefender {
-            installed antivirusEnabled antiSpywareEnabled healthy
-            antivirusSignatureUpdateAge clientVersion processEnabled quickScanAge
-          }
-        }
 """
 
+# Availability of these varies by tenant, so each one can be skipped by name.
+OPTIONAL_FIELDS = {
+    "isEncrypted": "isEncrypted",
+    "primaryUser": "primaryUser { name email }",
+    "sentinel": (
+        "sentinel { windowsDefender { installed antivirusEnabled antiSpywareEnabled healthy "
+        "antivirusSignatureUpdateAge clientVersion processEnabled quickScanAge } }"
+    ),
+}
 
-def build_query(sensor_names: list[str]) -> str:
+
+def build_query(sensor_names: list[str], skip_fields: frozenset[str] = frozenset()) -> str:
+    optional = "\n        ".join(
+        selection for name, selection in OPTIONAL_FIELDS.items() if name not in skip_fields
+    )
     readings = ""
     if sensor_names:
         selectors = ", ".join("{name: " + json.dumps(name) + "}" for name in sensor_names)
@@ -63,7 +68,8 @@ query endpointInventory($first: Int, $after: Cursor) {{
   endpoints(first: $first, after: $after) {{
     edges {{
       node {{
-{ENDPOINT_FIELDS}
+{BASE_FIELDS}
+        {optional}
         {readings}
       }}
     }}
@@ -78,14 +84,16 @@ class TaniumClient:
         self._config = config
         self._session = session or requests.Session()
         self._url = config.url + GATEWAY_PATH
-        self._query = build_query(config.sensors.configured())
+        self._query = build_query(config.sensors.configured(), config.skip_fields)
 
     def fetch_endpoint_nodes(self) -> list[dict[str, Any]]:
         nodes: dict[str, dict[str, Any]] = {}
         seen_cursors: set[str] = set()
         cursor: str | None = None
+        received = 0
         while True:
             page = self._fetch_page(cursor)
+            received += len(page["edges"])
             for edge in page["edges"]:
                 node = edge["node"]
                 nodes.setdefault(str(node["id"]), node)
@@ -96,6 +104,8 @@ class TaniumClient:
             if not cursor or cursor in seen_cursors:
                 raise TaniumError(f"pagination did not advance past cursor {cursor!r}")
             seen_cursors.add(cursor)
+        if received > len(nodes):
+            logger.warning("dropped %d duplicate endpoint rows from Tanium", received - len(nodes))
         logger.info("fetched %d endpoints from Tanium", len(nodes))
         return list(nodes.values())
 
@@ -124,7 +134,11 @@ def _decode(response: requests.Response) -> dict[str, Any]:
         )
     if response.status_code != 200:
         preview = response.text[:BODY_PREVIEW_CHARS]
-        raise TaniumError(f"Tanium Gateway returned HTTP {response.status_code}: {preview}")
+        hint = " (very large responses can cause this: try a lower TANIUM_PAGE_SIZE)"
+        status = response.status_code
+        raise TaniumError(
+            f"Tanium Gateway returned HTTP {status}{hint if status == 500 else ''}: {preview}"
+        )
     try:
         body = response.json()
     except ValueError as exc:
@@ -160,8 +174,9 @@ def _require_page_shape(page: Any) -> None:
     ):
         raise TaniumError("Tanium response lacks endpoints.edges or pageInfo.hasNextPage")
     for edge in edges:
-        if not isinstance(edge, dict) or not isinstance(edge.get("node"), dict):
-            raise TaniumError("Tanium returned an edge without a node object")
+        node = edge.get("node") if isinstance(edge, dict) else None
+        if not isinstance(node, dict) or "id" not in node:
+            raise TaniumError("Tanium returned an edge without a node id")
 
 
 def _failure_message(errors: list[dict[str, Any]]) -> str:

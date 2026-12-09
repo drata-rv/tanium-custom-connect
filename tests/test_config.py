@@ -1,6 +1,8 @@
 import pytest
 
 from tanium_drata.config import (
+    OPTIONAL_FIELD_GROUPS,
+    SENSOR_FIELD_NAMES,
     load_drata_config,
     load_drata_target,
     load_tanium_config,
@@ -101,3 +103,36 @@ def test_target_hash_must_be_sha256_hex(env: dict[str, str]) -> None:
 def test_target_normalises_hash_case(env: dict[str, str]) -> None:
     env["DRATA_EXPECTED_SCHEMA_HASH"] = "AB" * 32
     assert load_drata_target(env).expected_schema_hash == "ab" * 32
+
+
+def test_skip_and_allow_empty_lists_default_to_empty(env: dict[str, str]) -> None:
+    config = load_tanium_config(env)
+    assert config.skip_fields == frozenset()
+    assert config.allow_empty_fields == frozenset()
+
+
+def test_skip_and_allow_empty_lists_are_parsed(env: dict[str, str]) -> None:
+    env["TANIUM_SKIP_FIELDS"] = " sentinel, isEncrypted ,"
+    env["TANIUM_ALLOW_EMPTY_FIELDS"] = "antivirusRegistered"
+    config = load_tanium_config(env)
+    assert config.skip_fields == {"sentinel", "isEncrypted"}
+    assert config.allow_empty_fields == {"antivirusRegistered"}
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [("TANIUM_SKIP_FIELDS", "serialNumber"), ("TANIUM_ALLOW_EMPTY_FIELDS", "sentinel")],
+)
+def test_unknown_names_in_lists_are_rejected(
+    env: dict[str, str], variable: str, value: str
+) -> None:
+    env[variable] = value
+    with pytest.raises(ConfigError, match=variable):
+        load_tanium_config(env)
+
+
+def test_sensor_field_names_follow_the_sensor_settings(env: dict[str, str]) -> None:
+    sensors = load_tanium_config(env).sensors
+    assert tuple(sensors.by_field()) == SENSOR_FIELD_NAMES
+    assert sensors.by_field()["diskEncryptionStatus"] == "Storage Encryption Status"
+    assert {"isEncrypted", "primaryUser", "sentinel"} == OPTIONAL_FIELD_GROUPS
