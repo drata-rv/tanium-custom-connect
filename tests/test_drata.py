@@ -279,3 +279,93 @@ def test_completion_lock_409_is_retried(client: DrataClient, waits: list[float])
     client.complete_session("7", "sync-20261208T020000")
     assert len(responses.calls) == 2
     assert len(real_waits(waits)) == 1
+
+
+@pytest.mark.parametrize("resources", [None, "x", [None], ["x"], [1]])
+def test_malformed_resource_lists_fail_with_a_drata_error(resources: Any) -> None:
+    connection = {"providerTypes": ["CUSTOM"], "customResources": resources}
+    with pytest.raises(DrataError, match="no customResources list"):
+        resource_schema(connection, "7")
+
+
+@pytest.mark.parametrize("types", [None, 5, "CUSTOM", []])
+def test_malformed_provider_types_fail_with_a_drata_error(types: Any) -> None:
+    with pytest.raises(DrataError, match="not a CUSTOM connection"):
+        resource_schema({"providerTypes": types, "customResources": []}, "7")
+
+
+@responses.activate
+@pytest.mark.parametrize("items", [[{"id": "x"}], [None], ["x"], [{"sessionId": 5}]])
+def test_session_items_without_a_session_id_fail_with_a_drata_error(
+    client: DrataClient, items: Any
+) -> None:
+    responses.get(RESOURCE + "/sessions", json={"data": items})
+    with pytest.raises(DrataError):
+        client.in_progress_session_ids("7")
+
+
+@responses.activate
+@pytest.mark.parametrize("submitted", ["text", ["x"], 5])
+def test_rejected_item_with_odd_data_is_still_reported_as_a_drata_error(
+    client: DrataClient, submitted: Any
+) -> None:
+    responses.post(SESSION, json=[{"error": "x", "data": submitted}])
+    with pytest.raises(DrataError, match="rejected 1 of 1"):
+        client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+@pytest.mark.parametrize("status", ["400", "ok", 4.5, True, [400]])
+def test_non_integer_item_status_is_treated_as_a_failure(client: DrataClient, status: Any) -> None:
+    responses.post(SESSION, json=[{"id": "100001", "statusCode": status}])
+    with pytest.raises(DrataError, match="rejected 1 of 1"):
+        client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+def test_item_without_a_status_is_stored(client: DrataClient) -> None:
+    responses.post(SESSION, json=[{"id": "100001"}])
+    client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "body", [{"sessionId": "s", "status": "IN_PROGRESS"}, {"ok": True}, "text", 5]
+)
+def test_a_batch_response_that_is_not_one_result_per_record_fails_clearly(
+    client: DrataClient, body: Any
+) -> None:
+    responses.post(SESSION, json=body)
+    with pytest.raises(DrataError, match="not one result per record"):
+        client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+def test_a_non_json_completion_body_is_accepted_because_http_success_is_the_signal(
+    client: DrataClient,
+) -> None:
+    responses.post(SESSION + "/actions", body="OK")
+    client.complete_session("7", "sync-20261208T020000")
+
+
+@responses.activate
+def test_other_endpoints_still_require_json_bodies(client: DrataClient) -> None:
+    responses.get(BASE, body="OK")
+    with pytest.raises(DrataError, match="not JSON"):
+        client.get_connection()
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        (403, "README API key step"),
+        (400, "check the session id"),
+    ],
+)
+def test_error_hints_tell_the_operator_what_to_do(
+    client: DrataClient, status: int, text: str
+) -> None:
+    responses.get(BASE, status=status, json={"message": "no"})
+    with pytest.raises(DrataError, match=text):
+        client.get_connection()

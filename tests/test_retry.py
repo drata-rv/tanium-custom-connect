@@ -53,9 +53,9 @@ def test_non_retryable_status_is_returned_at_once(waits: list[float]) -> None:
     assert waits == []
 
 
-def test_network_errors_retry_then_raise_transport_error(waits: list[float]) -> None:
-    failures: list[int | Exception] = [requests.ConnectionError("down")] * 3
-    with pytest.raises(TransportError, match="ConnectionError after 3 tries"):
+def test_network_errors_retry_then_raise_transport_error_with_the_cause(waits: list[float]) -> None:
+    failures: list[int | Exception] = [requests.ConnectionError("dns down")] * 3
+    with pytest.raises(TransportError, match="ConnectionError: dns down after 3 tries"):
         send_with_retry(scripted(failures), POLICY, "x")
     assert len(waits) == 2
 
@@ -74,6 +74,32 @@ def test_backoff_grows_and_is_capped(waits: list[float]) -> None:
 
 def test_non_transient_request_error_is_not_retried(waits: list[float]) -> None:
     failure: list[int | Exception] = [requests.exceptions.InvalidURL("bad")]
-    with pytest.raises(TransportError, match="InvalidURL after 1 tries"):
+    with pytest.raises(TransportError, match="InvalidURL: bad after 1 tries"):
         send_with_retry(scripted(failure), POLICY, "x")
     assert waits == []
+
+
+def test_tls_failures_are_not_retried(waits: list[float]) -> None:
+    failure: list[int | Exception] = [requests.exceptions.SSLError("certificate verify failed")]
+    with pytest.raises(TransportError, match="SSLError: certificate verify failed after 1 tries"):
+        send_with_retry(scripted(failure), POLICY, "x")
+    assert waits == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        requests.exceptions.ChunkedEncodingError("cut"),
+        requests.exceptions.ContentDecodingError("gz"),
+    ],
+)
+def test_truncated_bodies_are_retried(error: Exception, waits: list[float]) -> None:
+    assert send_with_retry(scripted([error, 200]), POLICY, "x").status_code == 200
+    assert len(waits) == 1
+
+
+def test_long_causes_are_truncated(waits: list[float]) -> None:
+    failure: list[int | Exception] = [requests.exceptions.InvalidURL("x" * 1000)]
+    with pytest.raises(TransportError) as caught:
+        send_with_retry(scripted(failure), POLICY, "x")
+    assert len(str(caught.value)) < 300

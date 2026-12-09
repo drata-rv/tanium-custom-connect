@@ -203,3 +203,66 @@ def test_every_sensor_field_name_is_a_payload_key(records: dict[str, DeviceRecor
     from tanium_drata.config import SENSOR_FIELD_NAMES
 
     assert set(SENSOR_FIELD_NAMES) <= set(records["100001"].to_payload())
+
+
+def test_skipped_groups_are_reported_as_skipped_not_as_tanium_gaps(
+    nodes: Nodes, sensors: SensorNames, caplog: pytest.LogCaptureFixture
+) -> None:
+    for node in nodes:
+        node.pop("sentinel", None)
+        node.pop("isEncrypted", None)
+    with caplog.at_level(logging.WARNING):
+        map_endpoints(nodes, sensors, frozenset({"sentinel", "isEncrypted"}))
+    assert "sentinel: skipped by TANIUM_SKIP_FIELDS" in caplog.text
+    assert "isEncrypted: skipped by TANIUM_SKIP_FIELDS" in caplog.text
+    assert "sentinel.windowsDefender" not in caplog.text
+    assert "isEncrypted: Tanium supplied no value" not in caplog.text
+    assert "primaryUser.email: Tanium supplied no value" in caplog.text
+
+
+def test_extra_sensor_columns_are_reported_once_per_sensor(
+    nodes: Nodes, sensors: SensorNames, caplog: pytest.LogCaptureFixture
+) -> None:
+    for node in nodes:
+        node["sensorReadings"] = {
+            "columns": [
+                {
+                    "name": "Volume",
+                    "values": ["C:"],
+                    "sensor": {"name": "Storage Encryption Status"},
+                },
+                {
+                    "name": "State",
+                    "values": ["On"],
+                    "sensor": {"name": "Storage Encryption Status"},
+                },
+            ]
+        }
+    with caplog.at_level(logging.WARNING):
+        mapped = map_endpoints(nodes, sensors)
+    layout = [r for r in caplog.records if "also returned column" in r.getMessage()]
+    assert len(layout) == 1
+    assert "['State', 'Volume']" in layout[0].getMessage()
+    assert mapped[0].disk_encryption_status is None
+
+
+@pytest.mark.parametrize("columns", [5, True, "text", {"a": 1}])
+def test_non_list_sensor_columns_fail_loudly(
+    nodes: Nodes, sensors: SensorNames, columns: Any
+) -> None:
+    nodes[0]["sensorReadings"] = {"columns": columns}
+    with pytest.raises(MappingError, match="columns is not a list"):
+        map_endpoints(nodes, sensors)
+
+
+def test_is_encrypted_error_mentions_the_skip_option(nodes: Nodes, sensors: SensorNames) -> None:
+    nodes[0]["isEncrypted"] = "Fully Encrypted"
+    with pytest.raises(MappingError, match="TANIUM_SKIP_FIELDS=isEncrypted"):
+        map_endpoints(nodes, sensors)
+
+
+def test_other_flag_errors_do_not_mention_skipping(nodes: Nodes, sensors: SensorNames) -> None:
+    nodes[0]["isVirtual"] = "sometimes"
+    with pytest.raises(MappingError) as caught:
+        map_endpoints(nodes, sensors)
+    assert "TANIUM_SKIP_FIELDS" not in str(caught.value)

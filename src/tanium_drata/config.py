@@ -82,7 +82,7 @@ def load_tanium_config(env: Mapping[str, str]) -> TaniumConfig:
     values = _require(env, ["TANIUM_URL", "TANIUM_API_TOKEN"])
     return TaniumConfig(
         url=_origin(values["TANIUM_URL"], "TANIUM_URL"),
-        api_token=values["TANIUM_API_TOKEN"],
+        api_token=_header_safe(values["TANIUM_API_TOKEN"], "TANIUM_API_TOKEN"),
         page_size=_page_size(env.get("TANIUM_PAGE_SIZE")),
         sensors=_sensor_names(env),
         skip_fields=_name_set(
@@ -90,7 +90,7 @@ def load_tanium_config(env: Mapping[str, str]) -> TaniumConfig:
         ),
         allow_empty_fields=_name_set(
             env.get("TANIUM_ALLOW_EMPTY_FIELDS"),
-            frozenset(SENSOR_FIELD_NAMES),
+            frozenset(SENSOR_FIELD_NAMES) | OPTIONAL_FIELD_GROUPS,
             "TANIUM_ALLOW_EMPTY_FIELDS",
         ),
     )
@@ -100,7 +100,7 @@ def load_drata_config(env: Mapping[str, str]) -> DrataConfig:
     values = _require(env, ["DRATA_API_KEY", "DRATA_CONNECTION_ID"])
     return DrataConfig(
         base_url=_origin(env.get("DRATA_BASE_URL") or DEFAULT_DRATA_URL, "DRATA_BASE_URL"),
-        api_key=values["DRATA_API_KEY"],
+        api_key=_header_safe(values["DRATA_API_KEY"], "DRATA_API_KEY"),
         connection_id=_numeric_id(values["DRATA_CONNECTION_ID"], "DRATA_CONNECTION_ID"),
     )
 
@@ -124,16 +124,31 @@ def _require(env: Mapping[str, str], names: list[str]) -> dict[str, str]:
 
 
 def _origin(value: str, name: str) -> str:
-    parsed = urlparse(value.strip())
-    credentials_in_url = "@" in parsed.netloc
-    if (
-        parsed.scheme != "https"
-        or not parsed.netloc
-        or credentials_in_url
-        or parsed.path not in ("", "/")
-    ):
+    origin = _parse_origin(value.strip())
+    if origin is None:
         raise ConfigError(f"{name} must be an https origin without a path, got {value!r}")
-    return f"https://{parsed.netloc}"
+    return origin
+
+
+def _parse_origin(value: str) -> str | None:
+    try:
+        parsed = urlparse(value)
+        port = parsed.port
+    except ValueError:
+        return None
+    host_ok = re.fullmatch(r"[A-Za-z0-9.-]+", parsed.hostname or "") is not None
+    port_ok = port is None or port > 0
+    plain = parsed.scheme == "https" and "@" not in parsed.netloc
+    bare = parsed.path in ("", "/") and not parsed.query and not parsed.fragment
+    return f"https://{parsed.netloc}" if host_ok and port_ok and plain and bare else None
+
+
+def _header_safe(value: str, name: str) -> str:
+    if not (value.isascii() and value.isprintable()):
+        raise ConfigError(
+            f"{name} has characters that cannot go in an HTTP header (a pasted smart quote?)"
+        )
+    return value
 
 
 def _name_set(raw: str | None, allowed: frozenset[str], variable: str) -> frozenset[str]:
@@ -158,9 +173,16 @@ def _page_size(raw: str | None) -> int:
     return int(raw)
 
 
+def _sensor_setting(raw: str | None, default: str | None) -> str | None:
+    if raw is None:
+        return default
+    return raw.strip() or None
+
+
 def _sensor_names(env: Mapping[str, str]) -> SensorNames:
     resolved = {
-        name: env.get(name, "").strip() or default for name, default in SENSOR_ENV_DEFAULTS.items()
+        name: _sensor_setting(env.get(name), default)
+        for name, default in SENSOR_ENV_DEFAULTS.items()
     }
     return SensorNames(
         disk_encryption=resolved["TANIUM_SENSOR_DISK_ENCRYPTION"],

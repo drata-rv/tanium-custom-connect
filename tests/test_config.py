@@ -121,7 +121,7 @@ def test_skip_and_allow_empty_lists_are_parsed(env: dict[str, str]) -> None:
 
 @pytest.mark.parametrize(
     ("variable", "value"),
-    [("TANIUM_SKIP_FIELDS", "serialNumber"), ("TANIUM_ALLOW_EMPTY_FIELDS", "sentinel")],
+    [("TANIUM_SKIP_FIELDS", "serialNumber"), ("TANIUM_ALLOW_EMPTY_FIELDS", "serialNumber")],
 )
 def test_unknown_names_in_lists_are_rejected(
     env: dict[str, str], variable: str, value: str
@@ -136,3 +136,51 @@ def test_sensor_field_names_follow_the_sensor_settings(env: dict[str, str]) -> N
     assert tuple(sensors.by_field()) == SENSOR_FIELD_NAMES
     assert sensors.by_field()["diskEncryptionStatus"] == "Storage Encryption Status"
     assert {"isEncrypted", "primaryUser", "sentinel"} == OPTIONAL_FIELD_GROUPS
+
+
+def test_allow_empty_accepts_sensor_fields_and_optional_groups(env: dict[str, str]) -> None:
+    env["TANIUM_ALLOW_EMPTY_FIELDS"] = "firewallStatus,sentinel,isEncrypted,primaryUser"
+    assert len(load_tanium_config(env).allow_empty_fields) == 4
+
+
+def test_an_empty_setting_disables_a_defaulted_sensor(env: dict[str, str]) -> None:
+    env["TANIUM_SENSOR_ANTIVIRUS"] = ""
+    env["TANIUM_SENSOR_FIREWALL"] = "   "
+    sensors = load_tanium_config(env).sensors
+    assert sensors.antivirus is None
+    assert sensors.firewall is None
+    assert sensors.disk_encryption == "Storage Encryption Status"
+
+
+@pytest.mark.parametrize("variable", ["TANIUM_API_TOKEN", "DRATA_API_KEY"])
+@pytest.mark.parametrize("secret", ["token\u2019s", "line\nbreak", "tab\tchar"])
+def test_secrets_that_cannot_go_in_a_header_are_rejected(
+    env: dict[str, str], variable: str, secret: str
+) -> None:
+    env[variable] = secret
+    loader = load_tanium_config if variable.startswith("TANIUM") else load_drata_config
+    with pytest.raises(ConfigError, match=variable):
+        loader(env)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://[::1",
+        "https://a.example.com:abc",
+        "https://a.example.com:0",
+        "https://a b.example.com",
+        "https://a.example.com?x=1",
+        "https://a.example.com/#frag",
+        "https://",
+    ],
+)
+def test_malformed_origins_are_config_errors(env: dict[str, str], url: str) -> None:
+    env["TANIUM_URL"] = url
+    with pytest.raises(ConfigError, match="TANIUM_URL"):
+        load_tanium_config(env)
+
+
+def test_origin_keeps_an_explicit_port(env: dict[str, str]) -> None:
+    env["TANIUM_URL"] = "https://tanium.example.com:8443/"
+    assert load_tanium_config(env).url == "https://tanium.example.com:8443"

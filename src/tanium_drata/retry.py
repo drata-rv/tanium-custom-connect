@@ -11,6 +11,13 @@ from tanium_drata.errors import TransportError
 logger = logging.getLogger(__name__)
 
 MAX_BACKOFF_SECONDS = 60.0
+MAX_CAUSE_CHARS = 200
+TRANSIENT_ERRORS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+)
 
 
 @dataclass(frozen=True)
@@ -28,12 +35,10 @@ def send_with_retry(
         try:
             response = send()
         except requests.RequestException as exc:
-            transient = isinstance(exc, requests.ConnectionError | requests.Timeout)
-            if not transient or attempt == policy.max_attempts:
-                raise TransportError(
-                    f"{label}: {type(exc).__name__} after {attempt} tries"
-                ) from exc
-            _wait(attempt, None, label, type(exc).__name__, policy)
+            cause = _describe(exc)
+            if not _is_transient(exc) or attempt == policy.max_attempts:
+                raise TransportError(f"{label}: {cause} after {attempt} tries") from exc
+            _wait(attempt, None, label, cause, policy)
             continue
         if response.status_code not in policy.retry_statuses or attempt == policy.max_attempts:
             return response
@@ -50,3 +55,11 @@ def _wait(attempt: int, status: int | None, label: str, cause: str, policy: Retr
 
 def _backoff(attempt: int) -> float:
     return min(2.0**attempt, MAX_BACKOFF_SECONDS) + random.uniform(0.0, 1.0)
+
+
+def _is_transient(exc: requests.RequestException) -> bool:
+    return isinstance(exc, TRANSIENT_ERRORS) and not isinstance(exc, requests.exceptions.SSLError)
+
+
+def _describe(exc: requests.RequestException) -> str:
+    return f"{type(exc).__name__}: {str(exc)[:MAX_CAUSE_CHARS]}"

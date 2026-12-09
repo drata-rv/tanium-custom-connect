@@ -26,17 +26,31 @@ def is_unavailable(text: str) -> bool:
 class GapLog:
     """Counts fields Tanium could not supply so each is reported once per run."""
 
-    def __init__(self) -> None:
+    def __init__(self, skipped: frozenset[str] = frozenset()) -> None:
+        self._skipped = skipped
         self._missing: Counter[str] = Counter()
         self._unconfigured: list[str] = []
+        self._layouts: dict[str, set[str]] = {}
 
     def missing(self, field_name: str) -> None:
-        self._missing[field_name] += 1
+        if field_name.split(".")[0] not in self._skipped:
+            self._missing[field_name] += 1
+
+    def layout(self, sensor: str, column: str) -> None:
+        self._layouts.setdefault(sensor, set()).add(column)
 
     def unconfigured(self, field_name: str) -> None:
         self._unconfigured.append(field_name)
 
     def report(self, endpoint_count: int) -> None:
+        for field_name in sorted(self._skipped):
+            logger.warning("%s: skipped by TANIUM_SKIP_FIELDS, null on every endpoint", field_name)
+        for sensor, columns in sorted(self._layouts.items()):
+            logger.warning(
+                "sensor %r also returned column(s) %s; only a column named like the sensor is read",
+                sensor,
+                sorted(columns),
+            )
         for field_name in self._unconfigured:
             logger.warning("%s: no Tanium source configured, null on every endpoint", field_name)
         for field_name, count in sorted(self._missing.items()):
@@ -48,8 +62,12 @@ class GapLog:
             )
 
 
-def map_endpoints(nodes: Iterable[Mapping[str, Any]], sensors: SensorNames) -> list[DeviceRecord]:
-    gaps = GapLog()
+def map_endpoints(
+    nodes: Iterable[Mapping[str, Any]],
+    sensors: SensorNames,
+    skip_fields: frozenset[str] = frozenset(),
+) -> list[DeviceRecord]:
+    gaps = GapLog(skip_fields)
     for field_name, sensor in sensors.by_field().items():
         if sensor is None:
             gaps.unconfigured(field_name)
@@ -62,7 +80,7 @@ def _map_node(node: Mapping[str, Any], sensors: SensorNames, gaps: GapLog) -> De
     text = _TextReader(node, gaps).read
     user = _TextReader(_object(node, "primaryUser"), gaps).read
     os_info = _TextReader(_object(node, "os"), gaps).read
-    readings = _readings_by_sensor(node)
+    readings = _readings_by_sensor(node, gaps)
     return DeviceRecord(
         id=_identifier(node, "id"),
         name=_required_text(node, "name"),
@@ -181,7 +199,10 @@ def _flag(value: Any, label: str, gaps: GapLog) -> bool | None:
         return value
     if isinstance(value, str) and value.lower() in ("true", "false"):
         return value.lower() == "true"
-    raise MappingError(f"{label}: expected true or false, got {value!r}")
+    hint = (
+        " (TANIUM_SKIP_FIELDS=isEncrypted publishes null instead)" if label == "isEncrypted" else ""
+    )
+    raise MappingError(f"{label}: expected true or false, got {value!r}{hint}")
 
 
 def _text_list(value: Any, label: str, gaps: GapLog) -> list[str] | None:
@@ -200,14 +221,19 @@ def _usable_values(values: list[str], label: str, gaps: GapLog) -> list[str] | N
     return values
 
 
-def _readings_by_sensor(node: Mapping[str, Any]) -> dict[str, list[str]]:
+def _readings_by_sensor(node: Mapping[str, Any], gaps: GapLog) -> dict[str, list[str]]:
     container = node.get("sensorReadings")
     columns = container.get("columns") if isinstance(container, Mapping) else None
+    if columns is not None and not isinstance(columns, list):
+        raise MappingError("sensorReadings.columns is not a list")
     readings: dict[str, list[str]] = {}
     for column in columns or []:
         sensor_name = _column_sensor_name(column)
+        if sensor_name is None:
+            continue
         # Only a column named like its sensor has a documented layout; others are skipped.
-        if sensor_name is None or column.get("name") != sensor_name:
+        if column.get("name") != sensor_name:
+            gaps.layout(sensor_name, str(column.get("name")))
             continue
         if sensor_name in readings:
             raise MappingError(f"sensor {sensor_name!r} returned more than one matching column")

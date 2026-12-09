@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import signal
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -185,19 +186,60 @@ def test_bootstrap_surfaces_an_unexpected_list_shape_without_writing(
     assert {call.request.method for call in mock_http.calls} == {"GET"}
 
 
-def test_sigterm_handler_exits_non_zero_and_is_restored(
+def test_sigterm_exits_non_zero_cancels_via_exit_and_restores_the_handler(
+    live_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake_sync(*args: Any) -> int:
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)  # type: ignore[operator]
+        return 0
+
+    before = signal.getsignal(signal.SIGTERM)
+    monkeypatch.setattr("tanium_drata.cli.run_sync", fake_sync)
+    with pytest.raises(SystemExit) as caught:
+        main([])
+    assert caught.value.code == EXIT_FAILURE
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_second_sigterm_is_ignored_while_cleaning_up(
     live_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[Any] = []
 
     def fake_sync(*args: Any) -> int:
-        seen.append(signal.getsignal(signal.SIGTERM))
+        try:
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)  # type: ignore[operator]
+        finally:
+            seen.append(signal.getsignal(signal.SIGTERM))
         return 0
 
-    before = signal.getsignal(signal.SIGTERM)
     monkeypatch.setattr("tanium_drata.cli.run_sync", fake_sync)
+    with pytest.raises(SystemExit):
+        main([])
+    assert seen == [signal.SIG_IGN]
+
+
+def test_main_runs_outside_the_main_thread_without_touching_signals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(os, "environ", {})
+    outcome: list[int] = []
+    worker = threading.Thread(target=lambda: outcome.append(main(["bootstrap"])))
+    worker.start()
+    worker.join()
+    assert outcome == [EXIT_USAGE]
+
+
+def test_a_missing_previous_handler_is_restored_as_default(
+    live_env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Any] = []
+
+    def fake_signal(number: int, handler: Any) -> Any:
+        calls.append(handler)
+        return None
+
+    monkeypatch.setattr("tanium_drata.cli.signal.signal", fake_signal)
+    monkeypatch.setattr("tanium_drata.cli.run_sync", lambda *args: 0)
     assert main([]) == EXIT_OK
-    with pytest.raises(SystemExit) as caught:
-        seen[0](signal.SIGTERM, None)
-    assert caught.value.code == EXIT_FAILURE
-    assert signal.getsignal(signal.SIGTERM) == before
+    assert calls[-1] == signal.SIG_DFL

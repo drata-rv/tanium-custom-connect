@@ -2,8 +2,14 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from tanium_drata.config import DrataConfig, DrataTarget, TaniumConfig
-from tanium_drata.drata import SESSION_PREFIX, DrataClient, new_session_id, resource_schema
+from tanium_drata.config import OPTIONAL_FIELD_GROUPS, DrataConfig, DrataTarget, TaniumConfig
+from tanium_drata.drata import (
+    SESSION_PREFIX,
+    DrataClient,
+    custom_resources,
+    new_session_id,
+    resource_schema,
+)
 from tanium_drata.errors import ConnectorError, DrataError, GuardError, SchemaMismatchError
 from tanium_drata.mapping import map_endpoints
 from tanium_drata.payload import (
@@ -22,34 +28,42 @@ MIN_SHRINK_RATIO = 0.90
 
 def collect_payloads(config: TaniumConfig) -> list[Payload]:
     nodes = TaniumClient(config).fetch_endpoint_nodes()
-    return [record.to_payload() for record in map_endpoints(nodes, config.sensors)]
+    records = map_endpoints(nodes, config.sensors, config.skip_fields)
+    return [record.to_payload() for record in records]
 
 
 def empty_posture_fields(payloads: list[Payload], config: TaniumConfig) -> list[str]:
+    guarded = [name for name, sensor in config.sensors.by_field().items() if sensor]
+    guarded += sorted(OPTIONAL_FIELD_GROUPS - config.skip_fields)
     return [
         field_name
-        for field_name, sensor in config.sensors.by_field().items()
-        if sensor
-        and field_name not in config.allow_empty_fields
-        and all(payload[field_name] is None for payload in payloads)
+        for field_name in guarded
+        if field_name not in config.allow_empty_fields
+        and all(_has_no_data(payload[field_name]) for payload in payloads)
     ]
+
+
+def _has_no_data(value: Any) -> bool:
+    if isinstance(value, dict):
+        return all(_has_no_data(item) for item in value.values())
+    return value is None
 
 
 def run_dry_run(config: TaniumConfig, schema_path: Path) -> list[list[Payload]]:
     payloads = collect_payloads(config)
+    _require_endpoints(len(payloads))
     validate_payloads(payloads, load_schema(schema_path))
     for field_name in empty_posture_fields(payloads, config):
-        logger.warning("%s is null on every endpoint; a real sync would refuse to run", field_name)
+        logger.warning(
+            "%s has no data on any endpoint; a real sync would refuse to run", field_name
+        )
     return list(batches(payloads))
 
 
 def describe_connection(config: DrataConfig) -> dict[str, Any]:
     drata = DrataClient(config)
     connection = drata.get_connection()
-    listed = connection.get("customResources")
-    if not isinstance(listed, list):
-        raise DrataError("connection response has no customResources list; check the API key")
-    resources = [_describe_resource(drata, resource) for resource in listed]
+    resources = [_describe_resource(drata, resource) for resource in custom_resources(connection)]
     return {
         "connectionId": connection.get("id"),
         "name": connection.get("clientAlias"),
@@ -59,14 +73,19 @@ def describe_connection(config: DrataConfig) -> dict[str, Any]:
 
 
 def _describe_resource(drata: DrataClient, resource: dict[str, Any]) -> dict[str, Any]:
-    resource_id = str(resource.get("id"))
-    return {
-        "id": resource.get("id"),
+    resource_id = resource.get("id")
+    schema = resource.get("schema")
+    report: dict[str, Any] = {
+        "id": resource_id,
         "name": resource.get("name"),
-        "schemaSha256": schema_hash(resource["schema"]) if resource.get("schema") else None,
-        "recordCount": drata.total_records(resource_id),
-        "inProgressSessions": drata.in_progress_session_ids(resource_id),
+        "schemaSha256": schema_hash(schema) if schema else None,
+        "recordCount": None,
+        "inProgressSessions": None,
     }
+    if resource_id is not None and schema:
+        report["recordCount"] = drata.total_records(str(resource_id))
+        report["inProgressSessions"] = drata.in_progress_session_ids(str(resource_id))
+    return report
 
 
 def run_sync(
@@ -100,9 +119,16 @@ def _check_deployed_schema(drata: DrataClient, target: DrataTarget) -> dict[str,
     return schema
 
 
+def _require_endpoints(count: int) -> None:
+    if count == 0:
+        raise GuardError(
+            "Tanium returned no endpoints; the token's persona may lack computer groups "
+            "(Tanium only shows endpoints in the persona's groups). Nothing was sent to Drata"
+        )
+
+
 def _check_wipe_guard(new_count: int, existing_count: int, accept_shrink: bool) -> None:
-    if new_count == 0:
-        raise GuardError("Tanium returned no endpoints; refusing to replace Drata data with none")
+    _require_endpoints(new_count)
     shrunk = existing_count > 0 and new_count < existing_count * MIN_SHRINK_RATIO
     if shrunk and not accept_shrink:
         raise GuardError(
@@ -115,9 +141,11 @@ def _check_posture_coverage(payloads: list[Payload], config: TaniumConfig) -> No
     empty = empty_posture_fields(payloads, config)
     if empty:
         raise GuardError(
-            f"{', '.join(empty)} null on all {len(payloads)} endpoints: the sensor name may be "
-            "wrong, unlicensed or not registered in Tanium Data Service. Fix it, or list the "
-            "field in TANIUM_ALLOW_EMPTY_FIELDS if that is expected"
+            f"no data for {', '.join(empty)} on all {len(payloads)} endpoints. A sensor name "
+            "may be "
+            "wrong, unlicensed or not registered in Tanium Data Service; isEncrypted, primaryUser "
+            "or sentinel may not be supplied by this tenant (see TANIUM_SKIP_FIELDS). If that is "
+            "expected, list the field in TANIUM_ALLOW_EMPTY_FIELDS"
         )
 
 
@@ -135,22 +163,25 @@ def _upload_and_complete(
     drata: DrataClient, resource_id: str, all_batches: list[list[Payload]], total: int
 ) -> str:
     session_id = new_session_id()
-    completed = False
+    completing = completed = False
     try:
         for batch in all_batches:
             drata.upload_batch(resource_id, session_id, batch)
         staged = drata.total_records(resource_id, session_id)
         if staged != total:
             raise GuardError(f"Drata staged {staged} records but {total} were sent")
+        completing = True
         drata.complete_session(resource_id, session_id)
         completed = True
     finally:
         if not completed:
-            _cancel_quietly(drata, resource_id, session_id)
+            _cancel_quietly(drata, resource_id, session_id, completing)
     return session_id
 
 
-def _cancel_quietly(drata: DrataClient, resource_id: str, session_id: str) -> None:
+def _cancel_quietly(
+    drata: DrataClient, resource_id: str, session_id: str, completion_attempted: bool
+) -> None:
     try:
         drata.cancel_session(resource_id, session_id)
     except ConnectorError as exc:
@@ -158,6 +189,17 @@ def _cancel_quietly(drata: DrataClient, resource_id: str, session_id: str) -> No
             "could not cancel session %s (maybe already completed), check Drata: %s",
             session_id,
             exc,
+        )
+    else:
+        _log_canceled(session_id, completion_attempted)
+
+
+def _log_canceled(session_id: str, completion_attempted: bool) -> None:
+    if completion_attempted:
+        logger.warning(
+            "session %s canceled after a failed completion; Drata may already have applied it, "
+            "check the data",
+            session_id,
         )
     else:
         logger.warning("session %s canceled, live Drata data untouched", session_id)

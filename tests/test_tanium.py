@@ -142,9 +142,8 @@ def test_persistent_503_ends_in_an_error(config: TaniumConfig) -> None:
 
 
 @responses.activate
-@pytest.mark.parametrize("status", [401, 403])
-def test_rejected_token_is_not_retried(config: TaniumConfig, status: int) -> None:
-    responses.post(URL, status=status, body="denied")
+def test_rejected_token_is_not_retried(config: TaniumConfig) -> None:
+    responses.post(URL, status=401, body="denied")
     with pytest.raises(TaniumError, match="rejected the API token"):
         TaniumClient(config).fetch_endpoint_nodes()
     assert len(responses.calls) == 1
@@ -262,4 +261,52 @@ def test_persistent_http_500_suggests_a_lower_page_size(config: TaniumConfig) ->
     for _ in range(3):
         responses.post(URL, status=500, body="boom")
     with pytest.raises(TaniumError, match="lower TANIUM_PAGE_SIZE"):
+        TaniumClient(config).fetch_endpoint_nodes()
+
+
+@responses.activate
+def test_forbidden_names_the_role_and_trusted_ip_requirements(config: TaniumConfig) -> None:
+    responses.post(URL, status=403, body="denied")
+    with pytest.raises(TaniumError, match=r"Gateway User role.*trusted IP"):
+        TaniumClient(config).fetch_endpoint_nodes()
+    assert len(responses.calls) == 1
+
+
+@responses.activate
+def test_html_body_points_at_the_api_host(config: TaniumConfig) -> None:
+    responses.post(URL, body="<html>console</html>")
+    with pytest.raises(TaniumError, match=r"check TANIUM_URL.*-api\.cloud\.tanium\.com"):
+        TaniumClient(config).fetch_endpoint_nodes()
+
+
+@responses.activate
+def test_invalid_argument_error_names_the_rejected_sensor(
+    config: TaniumConfig, load_fixture: Callable[[str], Any]
+) -> None:
+    responses.post(URL, json=load_fixture("tanium_error_invalid_argument.json"))
+    with pytest.raises(TaniumError, match=r"sensor\(s\) \['Storage Encryption Status'\] rejected"):
+        TaniumClient(config).fetch_endpoint_nodes()
+
+
+@responses.activate
+def test_unknown_field_error_points_at_skip_fields(config: TaniumConfig) -> None:
+    body = {"errors": [{"message": 'Cannot query field "isEncrypted" on type "Endpoint".'}]}
+    responses.post(URL, json=body)
+    with pytest.raises(TaniumError, match="TANIUM_SKIP_FIELDS"):
+        TaniumClient(config).fetch_endpoint_nodes()
+
+
+@responses.activate
+@pytest.mark.parametrize("cursor", [{"a": 1}, ["x"], 5, ""])
+def test_a_non_text_cursor_fails_with_a_tanium_error(config: TaniumConfig, cursor: Any) -> None:
+    page = {
+        "data": {
+            "endpoints": {
+                "edges": [{"node": {"id": "1"}}],
+                "pageInfo": {"hasNextPage": True, "endCursor": cursor},
+            }
+        }
+    }
+    responses.post(URL, json=page)
+    with pytest.raises(TaniumError, match="did not advance"):
         TaniumClient(config).fetch_endpoint_nodes()

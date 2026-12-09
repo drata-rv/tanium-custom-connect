@@ -1,3 +1,4 @@
+import json
 import logging
 from collections.abc import Callable
 from typing import Any
@@ -299,7 +300,7 @@ def test_sensor_field_null_on_every_endpoint_is_refused_and_nothing_is_written(
     env: dict[str, str], schema: dict[str, Any], drata: FakeDrata, tanium: None
 ) -> None:
     configs = with_extra_sensor(env, schema)
-    with pytest.raises(GuardError, match="osAutoUpdate null on all 4 endpoints"):
+    with pytest.raises(GuardError, match="no data for osAutoUpdate on all 4 endpoints"):
         sync(configs)
     assert drata.uploads == []
     assert drata.actions == []
@@ -329,9 +330,17 @@ def test_empty_fields_are_listed_by_name(env: dict[str, str], schema: dict[str, 
             "screenSaverActive": None,
             "antivirusRegistered": ["x"],
             "screenLockTimeout": None,
+            "isEncrypted": None,
+            "primaryUser": {"name": None, "email": "a@example.com"},
+            "sentinel": {"windowsDefender": {"installed": None, "healthy": None}},
         }
     ]
-    assert empty_posture_fields(payloads, tanium_config) == ["screenSaverActive", "osAutoUpdate"]
+    assert empty_posture_fields(payloads, tanium_config) == [
+        "screenSaverActive",
+        "osAutoUpdate",
+        "isEncrypted",
+        "sentinel",
+    ]
 
 
 def test_dry_run_warns_about_empty_fields_but_still_returns_the_payload(
@@ -341,7 +350,7 @@ def test_dry_run_warns_about_empty_fields_but_still_returns_the_payload(
     with caplog.at_level(logging.WARNING):
         batches = run_dry_run(tanium_config, DEFAULT_SCHEMA_PATH)
     assert len(batches[0]) == len(ENDPOINT_IDS)
-    assert "osAutoUpdate is null on every endpoint" in caplog.text
+    assert "osAutoUpdate has no data on any endpoint" in caplog.text
 
 
 def test_oversize_record_fails_before_any_session_is_opened(
@@ -368,19 +377,45 @@ def test_completion_lock_that_never_clears_fails_and_cancels(
     configs: Any, drata: FakeDrata, tanium: None
 ) -> None:
     drata.fail_complete_with = 409
-    with pytest.raises(DrataError, match="HTTP 409"):
+    with pytest.raises(DrataError, match=r"HTTP 409.*check the data in Drata"):
         sync(configs)
     assert drata.action_names == ["complete"] * 6 + ["cancel"]
 
 
-def test_lost_completion_response_reports_failure_and_warns_it_may_have_completed(
-    configs: Any, drata: FakeDrata, tanium: None, caplog: pytest.LogCaptureFixture
+def test_a_non_json_completion_body_still_counts_as_success(
+    configs: Any, drata: FakeDrata, tanium: None
 ) -> None:
     drata.complete_raw_body = "<html>gateway</html>"
-    drata.fail_cancel = True
-    with caplog.at_level(logging.ERROR), pytest.raises(DrataError, match="not JSON"):
+    assert sync(configs) == len(ENDPOINT_IDS)
+    assert drata.action_names == ["complete"]
+
+
+def test_failed_completion_is_canceled_with_an_accurate_message(
+    configs: Any, drata: FakeDrata, tanium: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    drata.fail_complete_with = 422
+    with caplog.at_level(logging.WARNING), pytest.raises(DrataError, match="HTTP 422"):
         sync(configs)
-    assert drata.completed is not None
+    assert "canceled after a failed completion" in caplog.text
+    assert "live Drata data untouched" not in caplog.text
+
+
+def test_failure_before_completion_still_says_live_data_is_untouched(
+    configs: Any, drata: FakeDrata, tanium: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    drata.reject_ids = {"100001"}
+    with caplog.at_level(logging.WARNING), pytest.raises(DrataError):
+        sync(configs)
+    assert "live Drata data untouched" in caplog.text
+
+
+def test_a_failed_cancel_after_a_failed_completion_says_it_may_have_completed(
+    configs: Any, drata: FakeDrata, tanium: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    drata.fail_complete_with = 422
+    drata.fail_cancel = True
+    with caplog.at_level(logging.ERROR), pytest.raises(DrataError):
+        sync(configs)
     assert "maybe already completed" in caplog.text
 
 
@@ -395,5 +430,107 @@ def test_describe_connection_fails_clearly_without_resources(
     configs: Any, mock_http: responses.RequestsMock
 ) -> None:
     mock_http.get(BASE, json={"id": 42, "providerTypes": ["CUSTOM"]})
+    with pytest.raises(DrataError, match="no customResources list"):
+        describe_connection(configs[1])
+
+
+def serve_changed(
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+    change: Callable[[dict[str, Any]], None],
+) -> None:
+    for name in ("tanium_endpoints_page1.json", "tanium_endpoints_page2_last.json"):
+        page = load_fixture(name)
+        for edge in page["data"]["endpoints"]["edges"]:
+            change(edge["node"])
+        mock_http.post(TANIUM_URL, json=page)
+
+
+def test_is_encrypted_null_everywhere_is_refused(
+    configs: Any,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_changed(mock_http, load_fixture, lambda node: node.update(isEncrypted=None))
+    with pytest.raises(GuardError, match="no data for isEncrypted on all 4 endpoints"):
+        sync(configs)
+    assert drata.actions == []
+
+
+def test_primary_user_empty_everywhere_is_refused(
+    configs: Any,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_changed(mock_http, load_fixture, lambda node: node.update(primaryUser=None))
+    with pytest.raises(GuardError, match="no data for primaryUser"):
+        sync(configs)
+
+
+def test_skipping_a_group_removes_it_from_the_guard_and_the_query(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    def drop(node: dict[str, Any]) -> None:
+        node.pop("isEncrypted", None)
+        node.pop("sentinel", None)
+
+    serve_changed(mock_http, load_fixture, drop)
+    env["TANIUM_SKIP_FIELDS"] = "isEncrypted,sentinel"
+    configs = with_extra_sensor(env, schema, TANIUM_ALLOW_EMPTY_FIELDS="osAutoUpdate")
+    assert sync(configs) == len(ENDPOINT_IDS)
+    assert "isEncrypted" not in json.loads(mock_http.calls[1].request.body)["query"]
+
+
+def test_a_group_can_be_acknowledged_as_empty(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_changed(mock_http, load_fixture, lambda node: node.update(isEncrypted=None))
+    env["TANIUM_ALLOW_EMPTY_FIELDS"] = "isEncrypted"
+    env["DRATA_EXPECTED_SCHEMA_HASH"] = schema_hash(schema)
+    configs = (load_tanium_config(env), load_drata_config(env), load_drata_target(env))
+    assert sync(configs) == len(ENDPOINT_IDS)
+
+
+def test_an_empty_pull_hints_at_computer_groups_and_dry_run_fails_too(
+    configs: Any, drata: FakeDrata, mock_http: responses.RequestsMock
+) -> None:
+    empty = {"data": {"endpoints": {"edges": [], "pageInfo": {"hasNextPage": False}}}}
+    mock_http.post(TANIUM_URL, json=empty)
+    mock_http.post(TANIUM_URL, json=empty)
+    with pytest.raises(GuardError, match="computer groups"):
+        run_dry_run(configs[0], DEFAULT_SCHEMA_PATH)
+    with pytest.raises(GuardError, match="computer groups"):
+        sync(configs)
+
+
+def test_bootstrap_does_not_probe_resources_without_an_id_or_schema(
+    configs: Any, mock_http: responses.RequestsMock, schema: dict[str, Any]
+) -> None:
+    connection = {
+        "id": 42,
+        "providerTypes": ["CUSTOM"],
+        "customResources": [{"name": "no id", "schema": schema}, {"id": 8, "name": "no schema"}],
+    }
+    mock_http.get(BASE, json=connection)
+    report = describe_connection(configs[1])
+    assert [r["recordCount"] for r in report["resources"]] == [None, None]
+    assert len(mock_http.calls) == 1
+
+
+@pytest.mark.parametrize("resources", [None, [None], ["x"]])
+def test_bootstrap_rejects_malformed_resource_lists(
+    configs: Any, mock_http: responses.RequestsMock, resources: Any
+) -> None:
+    mock_http.get(BASE, json={"id": 42, "providerTypes": ["CUSTOM"], "customResources": resources})
     with pytest.raises(DrataError, match="no customResources list"):
         describe_connection(configs[1])

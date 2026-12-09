@@ -101,7 +101,7 @@ class TaniumClient:
             if not info["hasNextPage"]:
                 break
             cursor = info.get("endCursor")
-            if not cursor or cursor in seen_cursors:
+            if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                 raise TaniumError(f"pagination did not advance past cursor {cursor!r}")
             seen_cursors.add(cursor)
         if received > len(nodes):
@@ -112,7 +112,9 @@ class TaniumClient:
     def _fetch_page(self, cursor: str | None) -> dict[str, Any]:
         variables = {"first": self._config.page_size, "after": cursor}
         body = self._post({"query": self._query, "variables": variables})
-        return _endpoints_page(body)
+        page = _endpoints_page(body, self._config.sensors.configured())
+        logger.debug("fetched a page of %d endpoints", len(page["edges"]))
+        return page
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {SESSION_HEADER: self._config.api_token, "Content-Type": "application/json"}
@@ -127,10 +129,15 @@ class TaniumClient:
 
 
 def _decode(response: requests.Response) -> dict[str, Any]:
-    if response.status_code in (401, 403):
+    if response.status_code == 401:
         raise TaniumError(
-            f"Tanium rejected the API token (HTTP {response.status_code}); "
+            "Tanium rejected the API token (HTTP 401); "
             "check the token, its expiry and its trusted IP addresses"
+        )
+    if response.status_code == 403:
+        raise TaniumError(
+            "Tanium denied access (HTTP 403); the token's persona needs the Gateway User role "
+            "and Token - Use, and the request must come from a trusted IP address"
         )
     if response.status_code != 200:
         preview = response.text[:BODY_PREVIEW_CHARS]
@@ -142,19 +149,22 @@ def _decode(response: requests.Response) -> dict[str, Any]:
     try:
         body = response.json()
     except ValueError as exc:
-        raise TaniumError("Tanium Gateway returned a body that is not JSON") from exc
+        raise TaniumError(
+            "Tanium Gateway returned a body that is not JSON; check TANIUM_URL "
+            "(Tanium Cloud API hosts end in -api.cloud.tanium.com, not the console host)"
+        ) from exc
     if not isinstance(body, dict):
         raise TaniumError("Tanium Gateway returned JSON that is not an object")
     return body
 
 
-def _endpoints_page(body: dict[str, Any]) -> dict[str, Any]:
+def _endpoints_page(body: dict[str, Any], sensor_names: list[str]) -> dict[str, Any]:
     raw_errors = body.get("errors")
     errors = [error for error in raw_errors if isinstance(error, dict)] if raw_errors else []
     data = body.get("data")
     page = data.get("endpoints") if isinstance(data, dict) else None
     if page is None:
-        raise TaniumError(_failure_message(errors))
+        raise TaniumError(_failure_message(errors, sensor_names))
     for error in errors:
         logger.warning(
             "Tanium partial error: %s (path %s)", error.get("message"), error.get("path")
@@ -179,9 +189,35 @@ def _require_page_shape(page: Any) -> None:
             raise TaniumError("Tanium returned an edge without a node id")
 
 
-def _failure_message(errors: list[dict[str, Any]]) -> str:
+def _failure_message(errors: list[dict[str, Any]], sensor_names: list[str]) -> str:
     messages = "; ".join(str(error.get("message")) for error in errors) or "no data returned"
-    hint = ""
+    hints = []
+    rejected = _rejected_sensors(errors, sensor_names)
+    if rejected:
+        hints.append(
+            f"sensor(s) {rejected} rejected: check the TANIUM_SENSOR_* names on this tenant"
+        )
+    if "Cannot query field" in messages:
+        hints.append("a queried field is not exposed: try TANIUM_SKIP_FIELDS")
     if "ResourceExhausted" in messages:
-        hint = " (response too large: lower TANIUM_PAGE_SIZE)"
-    return f"Tanium query failed: {messages}{hint}"
+        hints.append("response too large: lower TANIUM_PAGE_SIZE")
+    return f"Tanium query failed: {messages}" + "".join(f" ({hint})" for hint in hints)
+
+
+def _rejected_sensors(errors: list[dict[str, Any]], sensor_names: list[str]) -> list[str]:
+    rejected = []
+    for error in errors:
+        extensions = error.get("extensions")
+        argument_errors = extensions.get("argumentErrors") if isinstance(extensions, dict) else None
+        for argument_error in argument_errors if isinstance(argument_errors, list) else []:
+            index = _sensor_index(argument_error)
+            if index is not None and index < len(sensor_names):
+                rejected.append(sensor_names[index])
+    return rejected
+
+
+def _sensor_index(argument_error: Any) -> int | None:
+    path = argument_error.get("path") if isinstance(argument_error, dict) else None
+    if isinstance(path, list) and len(path) > 1 and path[0] == "sensors":
+        return path[1] if isinstance(path[1], int) else None
+    return None

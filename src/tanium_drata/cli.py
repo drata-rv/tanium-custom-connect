@@ -4,7 +4,9 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Sequence
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from types import FrameType
 
@@ -63,20 +65,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
         stream=sys.stderr,
     )
-    previous_handler = signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    with _sigterm_exits():
+        try:
+            return _dispatch(args)
+        except ConfigError as exc:
+            logger.error("configuration error: %s", exc)
+            return EXIT_USAGE
+        except ConnectorError as exc:
+            logger.error("%s failed: %s", args.command, exc)
+            return EXIT_FAILURE
+
+
+@contextmanager
+def _sigterm_exits() -> Iterator[None]:
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGTERM, _exit_on_sigterm)
     try:
-        return _dispatch(args)
-    except ConfigError as exc:
-        logger.error("configuration error: %s", exc)
-        return EXIT_USAGE
-    except ConnectorError as exc:
-        logger.error("%s failed: %s", args.command, exc)
-        return EXIT_FAILURE
+        yield
     finally:
-        signal.signal(signal.SIGTERM, previous_handler)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL if previous is None else previous)
 
 
 def _exit_on_sigterm(signal_number: int, frame: FrameType | None) -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise SystemExit(EXIT_FAILURE)
 
 
