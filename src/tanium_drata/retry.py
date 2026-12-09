@@ -1,0 +1,51 @@
+import logging
+import random
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+import requests
+
+from tanium_drata.errors import TransportError
+
+logger = logging.getLogger(__name__)
+
+MAX_BACKOFF_SECONDS = 60.0
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    retry_statuses: frozenset[int]
+    max_attempts: int
+    fixed_waits: Mapping[int, float] = field(default_factory=dict)
+
+
+def send_with_retry(
+    send: Callable[[], requests.Response], policy: RetryPolicy, label: str
+) -> requests.Response:
+    """Return the last response, retryable or not, so the caller reports one error shape."""
+    for attempt in range(1, policy.max_attempts + 1):
+        try:
+            response = send()
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if attempt == policy.max_attempts:
+                raise TransportError(
+                    f"{label}: {type(exc).__name__} after {attempt} tries"
+                ) from exc
+            _wait(attempt, None, label, type(exc).__name__, policy)
+            continue
+        if response.status_code not in policy.retry_statuses or attempt == policy.max_attempts:
+            return response
+        _wait(attempt, response.status_code, label, f"HTTP {response.status_code}", policy)
+    raise AssertionError("max_attempts must be at least 1")
+
+
+def _wait(attempt: int, status: int | None, label: str, cause: str, policy: RetryPolicy) -> None:
+    fixed = policy.fixed_waits.get(status) if status is not None else None
+    delay = fixed if fixed is not None else _backoff(attempt)
+    logger.warning("%s: %s, retrying in %.1fs (try %d)", label, cause, delay, attempt)
+    time.sleep(delay)
+
+
+def _backoff(attempt: int) -> float:
+    return min(2.0**attempt, MAX_BACKOFF_SECONDS) + random.uniform(0.0, 1.0)
