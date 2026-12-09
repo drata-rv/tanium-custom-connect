@@ -1,8 +1,15 @@
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
-from tanium_drata.config import OPTIONAL_FIELD_GROUPS, DrataConfig, DrataTarget, TaniumConfig
+from tanium_drata.config import (
+    MODULE_GUARDED_FIELDS,
+    OPTIONAL_FIELD_GROUPS,
+    DrataConfig,
+    DrataTarget,
+    TaniumConfig,
+)
 from tanium_drata.drata import (
     SESSION_PREFIX,
     DrataClient,
@@ -11,30 +18,95 @@ from tanium_drata.drata import (
     resource_schema,
 )
 from tanium_drata.errors import ConnectorError, DrataError, GuardError, SchemaMismatchError
-from tanium_drata.mapping import map_endpoints
+from tanium_drata.mapping import Enrichment, map_endpoints
 from tanium_drata.payload import (
     Payload,
     batches,
     load_schema,
     schema_hash,
+    to_json,
     validate_payloads,
 )
+from tanium_drata.queries import PassSpec, base_pass, findings_pass, software_pass
+from tanium_drata.reducers import reduce_findings, reduce_software
 from tanium_drata.tanium import TaniumClient
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 MIN_SHRINK_RATIO = 0.90
 
 
 def collect_payloads(config: TaniumConfig) -> list[Payload]:
-    nodes = TaniumClient(config).fetch_endpoint_nodes()
-    records = map_endpoints(nodes, config.sensors, config.skip_fields)
-    return [record.to_payload() for record in records]
+    client = TaniumClient(config)
+    base = client.fetch_pass(base_pass(config), lambda node: node)
+    enrichment = _collect_enrichment(client, config, set(base))
+    records = map_endpoints(base.values(), config.sensors, config.skip_fields, enrichment)
+    payloads = [record.to_payload() for record in records]
+    _log_record_sizes(payloads)
+    return payloads
+
+
+def _collect_enrichment(
+    client: TaniumClient, config: TaniumConfig, population: set[str]
+) -> Enrichment:
+    software = comply = vulnerabilities = None
+    if "software" in config.modules:
+        software = _extra_pass(
+            client,
+            software_pass(config),
+            lambda node: reduce_software(node, config.software_groups),
+            population,
+        )
+    if config.modules & {"comply", "vulnerabilities"}:
+        findings = _extra_pass(
+            client,
+            findings_pass(config),
+            lambda node: reduce_findings(node, config.findings, config.modules, config.rule_groups),
+            population,
+        )
+        if "comply" in config.modules:
+            comply = {i: f.comply for i, f in findings.items() if f.comply is not None}
+        if "vulnerabilities" in config.modules:
+            vulnerabilities = {
+                i: f.vulnerabilities for i, f in findings.items() if f.vulnerabilities is not None
+            }
+    return Enrichment(config.modules, software, comply, vulnerabilities)
+
+
+def _extra_pass(
+    client: TaniumClient,
+    spec: PassSpec,
+    reduce: Callable[[dict[str, Any]], T | None],
+    population: set[str],
+) -> dict[str, T]:
+    results = client.fetch_pass(spec, reduce)
+    unknown = set(results) - population
+    if unknown:
+        logger.warning(
+            "%s pass: %d endpoints are not in the base pass and were ignored",
+            spec.name,
+            len(unknown),
+        )
+    return {node_id: value for node_id, value in results.items() if node_id in population}
+
+
+def _log_record_sizes(payloads: list[Payload]) -> None:
+    sizes = sorted(len(to_json(payload).encode()) for payload in payloads)
+    if sizes:
+        logger.info(
+            "record size bytes: median %d, max %d, total %d",
+            sizes[len(sizes) // 2],
+            sizes[-1],
+            sum(sizes),
+        )
 
 
 def empty_posture_fields(payloads: list[Payload], config: TaniumConfig) -> list[str]:
     guarded = [name for name, sensor in config.sensors.by_field().items() if sensor]
     guarded += sorted(OPTIONAL_FIELD_GROUPS - config.skip_fields)
+    guarded += [name for module in sorted(config.modules) for name in MODULE_GUARDED_FIELDS[module]]
     return [
         field_name
         for field_name in guarded

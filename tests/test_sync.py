@@ -1,6 +1,7 @@
 import json
 import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -8,6 +9,7 @@ import responses
 
 import tanium_drata.payload as payload_module
 from fake_drata import BASE, TANIUM_URL, FakeDrata
+from gateway import serve_gateway
 from tanium_drata.config import (
     DrataConfig,
     DrataTarget,
@@ -534,3 +536,217 @@ def test_bootstrap_rejects_malformed_resource_lists(
     mock_http.get(BASE, json={"id": 42, "providerTypes": ["CUSTOM"], "customResources": resources})
     with pytest.raises(DrataError, match="no customResources list"):
         describe_connection(configs[1])
+
+
+ALL_MODULES = "software,comply,vulnerabilities,patch"
+
+
+def cis_configs(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    modules: str = ALL_MODULES,
+    **more: str,
+) -> Any:
+    software = tmp_path / "software.json"
+    rules = tmp_path / "rules.json"
+    software.write_text('{"unauthorized": ["^torrent"]}')
+    rules.write_text('{"logging": ["audit"]}')
+    env["TANIUM_MODULES"] = modules
+    if "software" in modules:
+        env["TANIUM_SOFTWARE_GROUPS_FILE"] = str(software)
+    if "comply" in modules:
+        env["TANIUM_RULE_GROUPS_FILE"] = str(rules)
+    env.update(more)
+    env["DRATA_EXPECTED_SCHEMA_HASH"] = schema_hash(schema)
+    return load_tanium_config(env), load_drata_config(env), load_drata_target(env)
+
+
+def uploaded(drata: FakeDrata) -> dict[str, dict[str, Any]]:
+    return {record["id"]: record for batch in drata.uploads for record in batch}
+
+
+def test_every_module_runs_its_own_pass_and_reaches_drata_in_one_record_per_endpoint(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    operations = serve_gateway(mock_http, load_fixture)
+    assert sync(cis_configs(env, schema, tmp_path)) == len(ENDPOINT_IDS)
+    assert operations == ["endpointInventory"] * 2 + ["endpointSoftware"] * 2 + ["endpointFindings"]
+    record = uploaded(drata)["100001"]
+    assert record["installedSoftwareCount"] == 3
+    assert record["complyFailCount"] == 2
+    assert record["vulnCriticalCount"] == 1
+    assert record["patchApplicableCount"] == 3
+    assert record["softwareGroups"][0]["items"] == ["Torrent Client 3.1"]
+    assert drata.completed is not None
+
+
+@pytest.mark.parametrize(
+    ("modules", "passes"),
+    [
+        ("software", ["endpointInventory"] * 2 + ["endpointSoftware"] * 2),
+        ("comply", ["endpointInventory"] * 2 + ["endpointFindings"]),
+        ("vulnerabilities", ["endpointInventory"] * 2 + ["endpointFindings"]),
+        ("patch", ["endpointInventory"] * 2),
+    ],
+)
+def test_only_the_passes_for_enabled_modules_run(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+    modules: str,
+    passes: list[str],
+) -> None:
+    operations = serve_gateway(mock_http, load_fixture)
+    sync(cis_configs(env, schema, tmp_path, modules))
+    assert operations == passes
+
+
+def test_a_comply_only_run_leaves_the_other_modules_null(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    sync(cis_configs(env, schema, tmp_path, "comply"))
+    record = uploaded(drata)["100001"]
+    assert record["complyFailCount"] == 2
+    assert record["installedSoftware"] is None
+    assert record["vulnCriticalCount"] is None
+    assert record["patchHasAged"] is None
+
+
+def test_an_endpoint_without_findings_still_syncs_with_null_fields(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    sync(cis_configs(env, schema, tmp_path))
+    assert uploaded(drata)["100003"]["complyFailCount"] is None
+    assert uploaded(drata)["100003"]["installedSoftwareCount"] == 1
+
+
+def test_endpoints_seen_only_in_a_later_pass_are_ignored_with_a_warning(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    with caplog.at_level(logging.WARNING):
+        sync(cis_configs(env, schema, tmp_path))
+    assert "findings pass: 1 endpoints are not in the base pass and were ignored" in caplog.text
+    assert "999999" not in uploaded(drata)
+
+
+def test_missing_patch_sensor_output_everywhere_is_refused_before_anything_is_written(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_gateway(mock_http, load_fixture, patch=False)
+    with pytest.raises(GuardError, match=r"patchApplicableCount.*patchHasAged"):
+        sync(cis_configs(env, schema, tmp_path, "patch"))
+    assert drata.uploads == []
+    assert drata.actions == []
+
+
+def test_a_module_field_with_no_data_anywhere_can_be_acknowledged(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_gateway(mock_http, load_fixture, patch=False)
+    allowed = (
+        "patchApplicablePatchCount,patchHasAgedApplicablePatches,patchListCompliance,"
+        "patchApplicableCount,patchHasAged"
+    )
+    configs = cis_configs(env, schema, tmp_path, "patch", TANIUM_ALLOW_EMPTY_FIELDS=allowed)
+    assert sync(configs) == len(ENDPOINT_IDS)
+
+
+def test_no_scan_dates_anywhere_is_refused_for_comply(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    configs = cis_configs(
+        env, schema, tmp_path, "comply", TANIUM_FINDING_FIELDS='{"complianceScanDate": null}'
+    )
+    with pytest.raises(GuardError, match="complyLastScan"):
+        sync(configs)
+    assert drata.actions == []
+
+
+def test_the_run_logs_the_size_of_the_records_it_builds(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    with caplog.at_level(logging.INFO):
+        sync(cis_configs(env, schema, tmp_path))
+    assert "record size bytes: median" in caplog.text
+
+
+def test_a_dry_run_with_modules_returns_the_evidence_and_validates_it(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    tanium_config = cis_configs(env, schema, tmp_path)[0]
+    batches = run_dry_run(tanium_config, DEFAULT_SCHEMA_PATH)
+    first = batches[0][0]
+    assert first["vulnCriticalCount"] == 1
+    assert first["complyRuleGroups"][0]["group"] == "logging"
+
+
+def test_a_rejected_findings_record_still_cancels_the_session(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    drata.reject_ids = {"100001"}
+    with pytest.raises(DrataError, match="rejected"):
+        sync(cis_configs(env, schema, tmp_path))
+    assert drata.action_names == ["cancel"]
+    assert drata.completed is None
