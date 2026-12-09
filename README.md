@@ -8,6 +8,9 @@ check every record against the connection's JSON schema, upload the records to a
 session, and complete the session only if every record was accepted. Any failure cancels the
 session and exits non-zero, leaving the live Drata data untouched.
 
+Optional modules add software inventory, Tanium Comply findings, vulnerability findings and Tanium
+Patch status to each record, as evidence for CIS Controls v8.1 (see "CIS Controls v8.1 evidence").
+
 Nothing in this tool creates or changes a connection, schema, API key or test in Drata. Those are
 manual steps below.
 
@@ -25,10 +28,11 @@ real data is loaded.
    schedule and rotate it. Each sensor must be registered in Tanium Data Service (Interact >
    Settings > Registration and Collection) or it returns no data.
 3. **Check the Tanium side first.** Set `TANIUM_URL` and `TANIUM_API_TOKEN` (see Configuration) and
-   run `tanium-drata sync --dry-run`. It needs no Drata setup. Read the output: this is the real
-   sample of your data. Fix sensor names, use `TANIUM_SKIP_FIELDS` if the tenant rejects a field,
-   and note any mapping error now, because the schema cannot be changed through Drata's API once the
-   connection exists.
+   run `tanium-drata probe`, then `tanium-drata sync --dry-run`. Neither needs Drata setup. The
+   probe prints the real field names, values, date formats, Patch sensor output and response sizes
+   on your tenant; the dry run prints the real records. Fix sensor names, finding field names and
+   modules, use `TANIUM_SKIP_FIELDS` if the tenant rejects a field, and note any mapping error now,
+   because the schema cannot be changed through Drata's API once the connection exists.
 4. **Create the connection.** In Drata: Connections > Create connection. Enter a name,
    description and workspace. Paste the contents of `schema/device.schema.json` as the JSON
    schema, choose Validate, and set the display name field to `name`. Create it signed in as a real
@@ -70,6 +74,12 @@ Everything comes from environment variables; `.env.example` lists them all. For 
 | `TANIUM_SENSOR_*` | optional | Sensor name behind each posture field (see below). |
 | `TANIUM_SKIP_FIELDS` | optional | Comma list of `isEncrypted`, `primaryUser`, `sentinel` to leave out of the Tanium query if your tenant rejects them. They publish as `null`. |
 | `TANIUM_ALLOW_EMPTY_FIELDS` | optional | Comma list of fields that may have no data on every endpoint (see below). |
+| `TANIUM_MODULES` | optional | Comma list of `software`, `comply`, `vulnerabilities`, `patch`. Default none. |
+| `TANIUM_SOFTWARE_PAGE_SIZE`, `TANIUM_COMPLY_PAGE_SIZE` | optional | Endpoints per page for those passes, 1 to 5000, defaults 50 and 25. |
+| `TANIUM_SENSOR_PATCH_COUNT`, `_AGED`, `_COMPLIANCE` | optional | Patch sensor names, used with the `patch` module. |
+| `TANIUM_FINDING_FIELDS` | optional | JSON object renaming Comply and CVE finding fields, or setting an optional one to `null` to leave it out. |
+| `TANIUM_COMPLY_FAIL_STATE`, `TANIUM_COMPLY_ERROR_CATEGORY` | optional | Values that count as a failure and as an error, default `fail` and `Error`. |
+| `TANIUM_SOFTWARE_GROUPS_FILE`, `TANIUM_RULE_GROUPS_FILE` | optional | JSON files of match groups (see below). |
 | `DRATA_BASE_URL` | optional | Region host, no path. Default `https://public-api.drata.com`. |
 | `DRATA_API_KEY` | sync, bootstrap | Drata API key. |
 | `DRATA_CONNECTION_ID` | sync, bootstrap | Numeric connection ID. |
@@ -85,23 +95,87 @@ supply is published as `null` and logged once per run with a count. Nothing is g
 own "no result" and `TSE-Error` text becomes `null`; every other value is kept exactly as Tanium
 returns it, and the Windows Defender block is present with `null` fields on other platforms.
 
-Empty-data guard. A real sync stops if a sensor field you configured, or `isEncrypted`,
-`primaryUser` or `sentinel` (unless skipped), has no data on every endpoint: a wrong or unlicensed
+Empty-data guard. A real sync stops if a sensor field you configured, an enabled module's main
+fields, or `isEncrypted`, `primaryUser` or `sentinel` (unless skipped), has no data on every endpoint: a wrong or unlicensed
 sensor, or one not registered in Tanium Data Service, would otherwise replace good evidence with
 empty values. List the field in `TANIUM_ALLOW_EMPTY_FIELDS` once you confirm that is expected, for
 example `antivirusRegistered` and `sentinel` on a fleet without Windows.
+
+## CIS Controls v8.1 evidence (optional modules)
+
+Off by default. Tanium holds the raw data, this tool moves and summarizes it, and Drata tests judge
+it. Nothing here decides pass or fail, so every threshold (scan age, remediation days, tolerances)
+lives in a Drata test and can change without a code change. Each enabled module adds one pull from
+Tanium and fills its fields; a disabled module leaves its fields `null`.
+
+| Module | Needs | Adds to each record |
+| --- | --- | --- |
+| `software` | Tanium Core inventory | installed software and its count; optional match groups |
+| `comply` | Tanium Comply | standards and profiles, last scan, failure and error counts, failed rule IDs; optional rule groups |
+| `vulnerabilities` | Tanium Comply | last scan, counts by severity, oldest first-found date by severity, critical and high CVE IDs |
+| `patch` | Tanium Patch | raw Patch sensor values, plus a parsed applicable count and aged flag |
+
+Pulls run one after another, never in parallel. The inventory pass uses `TANIUM_PAGE_SIZE`; the
+software and Comply passes use smaller pages because their responses are large. If Tanium answers
+"response too large", that pass restarts with half the page size, up to three times.
+
+What is summarized, and how:
+
+* Lists are sorted and counts are exact, so an unchanged endpoint produces an identical record.
+* Dates are passed through in Tanium's own text. "Latest" and "oldest" are chosen by parsed ISO
+  date; a value that is not an ISO date stops the run and shows the value, because the age basis
+  must never be guessed.
+* Severity is matched case-insensitively to critical, high, medium and low; anything else is counted
+  in `vulnOtherCount`. Oldest first-found uses the `cveFirstFound` field (default
+  `absoluteFirstFoundDate`).
+* `complyFailCount` counts findings whose state equals `TANIUM_COMPLY_FAIL_STATE`;
+  `complyErrorCount` counts findings whose category equals `TANIUM_COMPLY_ERROR_CATEGORY`.
+* An endpoint Tanium returns with no findings gets zero counts; an endpoint a pull does not return
+  gets `null` and is logged once.
+* Match groups turn long lists into short evidence. Point `TANIUM_SOFTWARE_GROUPS_FILE` or
+  `TANIUM_RULE_GROUPS_FILE` at JSON such as `{"unauthorized": ["^torrent", "p2p"]}`: each group is
+  a list of case-insensitive regular expressions. Software patterns are searched in the text
+  `name version`; rule patterns in the IDs of failed rules. The record carries each group's name,
+  match count and matched items; no list ships with this tool.
+* Comply and CVE field names come from Tanium documentation and are unconfirmed on a live tenant.
+  Run `probe` to see the real ones, rename them in `TANIUM_FINDING_FIELDS`, or set an optional one
+  (`standard`, `standardVersion`, `profile`, `category`, the date fields, `cveId`) to `null` to
+  leave it out; its dependent field then becomes `null`, not zero. `state`, `ruleId` and
+  `severity` cannot be left out.
+
+Evidence areas and the CIS Controls v8.1 safeguards they typically support, with the fields a test
+would target (confirm the mapping against your own crosswalk):
+
+| Evidence area | Safeguards | Fields |
+| --- | --- | --- |
+| Asset inventory | 1.1, 3.2 | `serialNumber`, `primaryUser.email`, `eidLastSeen` |
+| Software inventory | 2.4 | `installedSoftware`, `installedSoftwareCount` |
+| Unauthorized software (detection) | 2.2, 2.3, 2.5 | `softwareGroups` |
+| Secure configuration baseline | 4.1, 4.2, 16.7, 16.10 | `complyStandards`, `complyLastScan`, `complyFailCount`, `complyErrorCount` |
+| Default accounts, command-line audit logging | 4.7, 8.8 | `complyRuleGroups`, `complyFailedRuleIds` |
+| Vulnerability scanning | 7.5 | `vulnLastScan` |
+| Vulnerability remediation | 7.7, 16.2 | `vuln*Count`, `vuln*OldestFirstFound`, `vulnCriticalCveIds`, `vulnHighCveIds` |
+| Patching | 7.3, 7.4, 12.1 | `patchApplicableCount`, `patchHasAged`, `patchApplicablePatchCount`, `patchHasAgedApplicablePatches` |
+| Endpoint posture | 13.5 | the fields above |
+
+Limits: this is evidence, not enforcement. Software restriction (2.5) and the access decision in
+13.5 need a tool that enforces; the data here shows state only.
 
 ## Usage
 
 ```bash
 pip install -e .
 tanium-drata bootstrap            # read-only: connection, resource IDs, schema hash, record counts
+tanium-drata probe                # read-only: sample Tanium, print real fields, values and sizes
 tanium-drata sync --dry-run       # print the payload, send nothing to Drata
 tanium-drata sync                 # full snapshot (also the default command)
 python -m tanium_drata sync       # same, without the console script
 ```
 
 `sync` options: `--dry-run`, `--accept-shrink`, `--schema PATH` (dry-run only), `-v` (debug log).
+`probe` takes `--sample N` (endpoints per pass, default 25, at most 200); it queries every module
+whether or not `TANIUM_MODULES` lists it, and prints counts, field names, distinct values and date
+samples, never endpoint names, users or addresses.
 The dry run validates against `schema/device.schema.json` in the checkout; install with `-e` and
 run it from there, or pass `--schema`. A real sync validates against the schema deployed in Drata
 instead.
@@ -167,6 +241,9 @@ An exception means the run failed and the invocation should be treated as failed
 | `Cannot query field` | Set `TANIUM_SKIP_FIELDS` to the groups the tenant does not expose. |
 | `expected true or false` or `expected text` | A field has a type the mapper does not know; report it, or skip the group. |
 | `no data for ... on all N endpoints` | Check the sensor name, licence and Data Service registration, or acknowledge in `TANIUM_ALLOW_EMPTY_FIELDS`. |
+| `unrecognized date` | A finding date is not ISO text; run `probe` to see the format. |
+| `response too large ... retried down to page size 1` | One endpoint's data exceeds Tanium's limit; leave that module out. |
+| `Cannot query field` on the findings pass | Rename the field in `TANIUM_FINDING_FIELDS`, or set an optional one to `null`. |
 | `also returned column(s)` | The sensor has several columns; only one named like the sensor is read. Report the layout. |
 | `deployed schema hash ... differs` | A human reviews the schema change in Drata, then updates `DRATA_EXPECTED_SCHEMA_HASH`. |
 | `HTTP 402`, `403`, `404` from Drata | Plan lacks Custom Connections; key lacks a permission; wrong connection or resource ID. |
@@ -186,6 +263,9 @@ wrong, before any write unless noted.
   single-column sensor names its column like the sensor, and `isEncrypted`, `isVirtual`,
   `macAddresses`, `manufacturer`, `model` and the `eid` dates have the types listed below.
 * Nullable type unions are accepted by Drata's schema wizard and test builder.
+* The Comply and CVE finding field names and their values (`state`, `category`, severity names,
+  date formats, which timestamp is the vulnerability's age) and the Patch sensors' columns and
+  values. `probe` shows them; wrong names fail loudly before anything is written.
 
 ## What Drata does with the data
 
@@ -216,6 +296,17 @@ the real values.
 | `isEncrypted`* | boolean or null |
 | `diskEncryptionStatus`, `firewallStatus`, `screenSaverActive` | list of text or null |
 | `screenLockTimeout`, `osAutoUpdate`, `antivirusRegistered` | list of text or null |
+| `installedSoftware` (`name`, `version`), `softwareGroups` (`group`, `count`, `items`) | list of objects or null |
+| `installedSoftwareCount` | number or null |
+| `complyStandards` (`standard`, `standardVersion`, `profile`), `complyRuleGroups` | list of objects or null |
+| `complyLastScan`, `vulnLastScan` | date text or null |
+| `complyFailCount`, `complyErrorCount` | number or null |
+| `complyFailedRuleIds`, `vulnCriticalCveIds`, `vulnHighCveIds` | list of text or null |
+| `vulnCriticalCount`, `vulnHighCount`, `vulnMediumCount`, `vulnLowCount`, `vulnOtherCount` | number or null |
+| `vulnOldestCriticalFirstFound`, `vulnOldestHighFirstFound`, `vulnOldestMediumFirstFound`, `vulnOldestLowFirstFound` | date text or null |
+| `patchApplicablePatchCount`, `patchHasAgedApplicablePatches`, `patchListCompliance` | list of text or null |
+| `patchApplicableCount` | number or null |
+| `patchHasAged` | boolean or null |
 | `sentinel.windowsDefender.installed`, `.antivirusEnabled`, `.antiSpywareEnabled`, `.healthy` | text or null |
 | `sentinel.windowsDefender.antivirusSignatureUpdateAge`, `.clientVersion`, `.processEnabled`, `.quickScanAge` | text or null |
 
