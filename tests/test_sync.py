@@ -6,7 +6,7 @@ import pytest
 import responses
 
 import tanium_drata.payload as payload_module
-from fake_drata import TANIUM_URL, FakeDrata
+from fake_drata import BASE, TANIUM_URL, FakeDrata
 from tanium_drata.config import (
     DrataConfig,
     DrataTarget,
@@ -389,3 +389,11 @@ def test_non_active_completion_status_cancels(configs: Any, drata: FakeDrata, ta
     with pytest.raises(DrataError, match="completion returned status"):
         sync(configs)
     assert drata.action_names == ["complete", "cancel"]
+
+
+def test_describe_connection_fails_clearly_without_resources(
+    configs: Any, mock_http: responses.RequestsMock
+) -> None:
+    mock_http.get(BASE, json={"id": 42, "providerTypes": ["CUSTOM"]})
+    with pytest.raises(DrataError, match="no customResources list"):
+        describe_connection(configs[1])

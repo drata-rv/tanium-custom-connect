@@ -46,7 +46,10 @@ def run_dry_run(config: TaniumConfig, schema_path: Path) -> list[list[Payload]]:
 def describe_connection(config: DrataConfig) -> dict[str, Any]:
     drata = DrataClient(config)
     connection = drata.get_connection()
-    resources = [_describe_resource(drata, resource) for resource in connection["customResources"]]
+    listed = connection.get("customResources")
+    if not isinstance(listed, list):
+        raise DrataError("connection response has no customResources list; check the API key")
+    resources = [_describe_resource(drata, resource) for resource in listed]
     return {
         "connectionId": connection.get("id"),
         "name": connection.get("clientAlias"),
