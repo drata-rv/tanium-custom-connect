@@ -1,9 +1,10 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+import responses
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -35,3 +36,9 @@ def load_fixture() -> Callable[[str], Any]:
 @pytest.fixture
 def env() -> dict[str, str]:
     return dict(BASE_ENV)
+
+
+@pytest.fixture
+def mock_http() -> Iterator[responses.RequestsMock]:
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
+        yield mock
