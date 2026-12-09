@@ -27,8 +27,9 @@ def send_with_retry(
     for attempt in range(1, policy.max_attempts + 1):
         try:
             response = send()
-        except (requests.ConnectionError, requests.Timeout) as exc:
-            if attempt == policy.max_attempts:
+        except requests.RequestException as exc:
+            transient = isinstance(exc, requests.ConnectionError | requests.Timeout)
+            if not transient or attempt == policy.max_attempts:
                 raise TransportError(
                     f"{label}: {type(exc).__name__} after {attempt} tries"
                 ) from exc

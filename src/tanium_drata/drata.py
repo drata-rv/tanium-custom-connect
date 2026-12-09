@@ -83,14 +83,17 @@ class DrataClient:
         _require_all_stored(body, batch)
 
     def complete_session(self, resource_id: str, session_id: str) -> None:
-        self._session_action(resource_id, session_id, "complete")
+        body = self._session_action(resource_id, session_id, "complete")
+        status = body.get("status") if isinstance(body, dict) else None
+        if status is not None and status != "ACTIVE":
+            raise DrataError(f"session {session_id} completion returned status {status!r}")
 
     def cancel_session(self, resource_id: str, session_id: str) -> None:
         self._session_action(resource_id, session_id, "cancel")
 
-    def _session_action(self, resource_id: str, session_id: str, action: str) -> None:
+    def _session_action(self, resource_id: str, session_id: str, action: str) -> Any:
         path = f"{self._sessions_path(resource_id)}/{session_id}/actions"
-        self._request("POST", path, body={"action": action})
+        return self._request("POST", path, body={"action": action})
 
     def _records_path(self, resource_id: str) -> str:
         return f"{self._connection_path}/resources/{resource_id}/records"
@@ -159,12 +162,15 @@ def _require_all_stored(body: Any, batch: list[Payload]) -> None:
         logger.error("Drata rejected record %s: %s", _record_id(item), _error_message(item))
     if rejected:
         raise DrataError(f"Drata rejected {len(rejected)} of {len(batch)} records in a batch")
-    if sorted(item["id"] for item in items) != sorted(record["id"] for record in batch):
+    if sorted(str(item["id"]) for item in items) != sorted(str(record["id"]) for record in batch):
         raise DrataError("Drata acknowledged different record ids than the batch sent")
 
 
 def _is_stored(item: Any) -> bool:
-    return isinstance(item, dict) and "id" in item and "error" not in item
+    if not isinstance(item, dict) or "id" not in item or "error" in item:
+        return False
+    status = item.get("statusCode")
+    return not (isinstance(status, int) and status >= 400)
 
 
 def _record_id(item: Any) -> str:

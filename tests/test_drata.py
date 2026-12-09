@@ -228,3 +228,54 @@ def test_complete_and_cancel_post_the_documented_actions(client: DrataClient) ->
     client.cancel_session("7", "sync-20261208T020000")
     bodies = [json.loads(call.request.body) for call in responses.calls]
     assert bodies == [{"action": "complete"}, {"action": "cancel"}]
+
+
+@responses.activate
+def test_item_with_id_and_error_is_a_failure(client: DrataClient) -> None:
+    item = {"id": "100001", "statusCode": 201, "error": {"message": "late failure"}}
+    responses.post(SESSION, json=[item])
+    with pytest.raises(DrataError, match="rejected 1 of 1"):
+        client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+@pytest.mark.parametrize("status", [400, 404, 422, 500])
+def test_item_with_a_4xx_or_5xx_status_is_a_failure(client: DrataClient, status: int) -> None:
+    responses.post(SESSION, json=[{"id": "100001", "statusCode": status}])
+    with pytest.raises(DrataError, match="rejected 1 of 1"):
+        client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+@pytest.mark.parametrize("status", [200, 201])
+def test_item_with_a_success_status_is_stored(client: DrataClient, status: int) -> None:
+    responses.post(SESSION, json=[{"id": "100001", "statusCode": status}])
+    client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+def test_numeric_ids_in_the_acknowledgement_match_text_ids(client: DrataClient) -> None:
+    responses.post(SESSION, json=[{"id": 100001, "statusCode": 201}])
+    client.upload_batch("7", "sync-20261208T020000", [RECORD])
+
+
+@responses.activate
+def test_completion_with_a_non_active_status_fails(client: DrataClient) -> None:
+    responses.post(SESSION + "/actions", json={"sessionId": "s", "status": "IN_PROGRESS"})
+    with pytest.raises(DrataError, match="completion returned status 'IN_PROGRESS'"):
+        client.complete_session("7", "sync-20261208T020000")
+
+
+@responses.activate
+def test_completion_without_a_status_field_is_accepted(client: DrataClient) -> None:
+    responses.post(SESSION + "/actions", json={"sessionId": "s"})
+    client.complete_session("7", "sync-20261208T020000")
+
+
+@responses.activate
+def test_completion_lock_409_is_retried(client: DrataClient, waits: list[float]) -> None:
+    responses.post(SESSION + "/actions", status=409, json={"message": "still completing"})
+    responses.post(SESSION + "/actions", json={"status": "ACTIVE"})
+    client.complete_session("7", "sync-20261208T020000")
+    assert len(responses.calls) == 2
+    assert len(real_waits(waits)) == 1

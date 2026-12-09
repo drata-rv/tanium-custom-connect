@@ -70,3 +70,10 @@ def test_backoff_grows_and_is_capped(waits: list[float]) -> None:
     send_with_retry(scripted([500] * 8), policy, "x")
     assert waits[0] < waits[2] < waits[4]
     assert max(waits) <= 61.0
+
+
+def test_non_transient_request_error_is_not_retried(waits: list[float]) -> None:
+    failure: list[int | Exception] = [requests.exceptions.InvalidURL("bad")]
+    with pytest.raises(TransportError, match="InvalidURL after 1 tries"):
+        send_with_retry(scripted(failure), POLICY, "x")
+    assert waits == []
