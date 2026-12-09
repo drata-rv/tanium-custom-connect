@@ -205,14 +205,29 @@ def _readings_by_sensor(node: Mapping[str, Any]) -> dict[str, list[str]]:
     columns = container.get("columns") if isinstance(container, Mapping) else None
     readings: dict[str, list[str]] = {}
     for column in columns or []:
-        sensor_name = (column.get("sensor") or {}).get("name")
+        sensor_name = _column_sensor_name(column)
         # Only a column named like its sensor has a documented layout; others are skipped.
         if sensor_name is None or column.get("name") != sensor_name:
             continue
         if sensor_name in readings:
             raise MappingError(f"sensor {sensor_name!r} returned more than one matching column")
-        readings[sensor_name] = column.get("values") or []
+        readings[sensor_name] = _column_values(column, sensor_name)
     return readings
+
+
+def _column_sensor_name(column: Any) -> str | None:
+    if not isinstance(column, Mapping):
+        raise MappingError("sensorReadings column is not an object")
+    sensor = column.get("sensor")
+    name = sensor.get("name") if isinstance(sensor, Mapping) else None
+    return name if isinstance(name, str) else None
+
+
+def _column_values(column: Mapping[str, Any], sensor_name: str) -> list[str]:
+    values = column.get("values") or []
+    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+        raise MappingError(f"sensor {sensor_name!r}: values must be a list of text")
+    return values
 
 
 def _sensor_fields(sensors: SensorNames) -> dict[str, str | None]:

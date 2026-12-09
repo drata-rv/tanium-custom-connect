@@ -188,3 +188,12 @@ def test_payload_uses_tanium_field_spellings(records: dict[str, DeviceRecord]) -
     keys = set(records["100001"].to_payload())
     assert {"computerID", "systemUUID", "eidLastSeen", "isVirtual", "macAddresses"} <= keys
     assert not keys & {"computer_id", "system_uuid", "computerId", "systemUuid"}
+
+
+@pytest.mark.parametrize("column", ["text", {"name": "x", "sensor": {"name": "x"}, "values": [1]}])
+def test_malformed_sensor_columns_fail_loudly(
+    nodes: Nodes, sensors: SensorNames, column: Any
+) -> None:
+    nodes[0]["sensorReadings"]["columns"].append(column)
+    with pytest.raises(MappingError):
+        map_endpoints(nodes, sensors)

@@ -135,19 +135,33 @@ def _decode(response: requests.Response) -> dict[str, Any]:
 
 
 def _endpoints_page(body: dict[str, Any]) -> dict[str, Any]:
-    errors = body.get("errors") or []
-    data = body.get("data") or {}
-    page = data.get("endpoints")
+    raw_errors = body.get("errors")
+    errors = [error for error in raw_errors if isinstance(error, dict)] if raw_errors else []
+    data = body.get("data")
+    page = data.get("endpoints") if isinstance(data, dict) else None
     if page is None:
         raise TaniumError(_failure_message(errors))
     for error in errors:
         logger.warning(
             "Tanium partial error: %s (path %s)", error.get("message"), error.get("path")
         )
-    if not isinstance(page.get("edges"), list) or not isinstance(page.get("pageInfo"), dict):
-        raise TaniumError("Tanium response has no endpoints.edges or endpoints.pageInfo")
+    _require_page_shape(page)
     endpoints_page: dict[str, Any] = page
     return endpoints_page
+
+
+def _require_page_shape(page: Any) -> None:
+    edges = page.get("edges") if isinstance(page, dict) else None
+    info = page.get("pageInfo") if isinstance(page, dict) else None
+    if (
+        not isinstance(edges, list)
+        or not isinstance(info, dict)
+        or not isinstance(info.get("hasNextPage"), bool)
+    ):
+        raise TaniumError("Tanium response lacks endpoints.edges or pageInfo.hasNextPage")
+    for edge in edges:
+        if not isinstance(edge, dict) or not isinstance(edge.get("node"), dict):
+            raise TaniumError("Tanium returned an edge without a node object")
 
 
 def _failure_message(errors: list[dict[str, Any]]) -> str:

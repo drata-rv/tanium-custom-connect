@@ -39,6 +39,7 @@ def test_missing_variables_are_all_named(env: dict[str, str]) -> None:
         "http://example-api.cloud.tanium.com",
         "https://example-api.cloud.tanium.com/plugin/products/gateway/graphql",
         "example-api.cloud.tanium.com",
+        "https://user:pass@example-api.cloud.tanium.com",
     ],
 )
 def test_tanium_url_must_be_https_origin(env: dict[str, str], url: str) -> None:

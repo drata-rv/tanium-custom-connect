@@ -67,7 +67,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         logger.error("configuration error: %s", exc)
         return EXIT_USAGE
     except ConnectorError as exc:
-        logger.error("sync failed: %s", exc)
+        logger.error("%s failed: %s", args.command, exc)
         return EXIT_FAILURE
 
 

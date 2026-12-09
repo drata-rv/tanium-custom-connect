@@ -175,3 +175,21 @@ def test_query_lists_only_configured_sensors(env: dict[str, str]) -> None:
 
 def test_query_without_sensors_omits_sensor_readings() -> None:
     assert "sensorReadings" not in build_query([])
+
+
+@responses.activate
+@pytest.mark.parametrize(
+    "page",
+    [
+        {"data": {"endpoints": {"edges": "none", "pageInfo": {"hasNextPage": False}}}},
+        {"data": {"endpoints": {"edges": [], "pageInfo": {}}}},
+        {"data": {"endpoints": {"edges": [{"cursor": "c"}], "pageInfo": {"hasNextPage": False}}}},
+        {"data": "unexpected"},
+    ],
+)
+def test_malformed_pages_fail_with_a_tanium_error(
+    config: TaniumConfig, page: dict[str, Any]
+) -> None:
+    responses.post(URL, json=page)
+    with pytest.raises(TaniumError):
+        TaniumClient(config).fetch_endpoint_nodes()

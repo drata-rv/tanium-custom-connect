@@ -101,7 +101,13 @@ def _require(env: Mapping[str, str], names: list[str]) -> dict[str, str]:
 
 def _origin(value: str, name: str) -> str:
     parsed = urlparse(value.strip())
-    if parsed.scheme != "https" or not parsed.netloc or parsed.path not in ("", "/"):
+    credentials_in_url = "@" in parsed.netloc
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or credentials_in_url
+        or parsed.path not in ("", "/")
+    ):
         raise ConfigError(f"{name} must be an https origin without a path, got {value!r}")
     return f"https://{parsed.netloc}"
 
