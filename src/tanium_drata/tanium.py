@@ -37,6 +37,13 @@ class TaniumClient:
         self._session = session or requests.Session()
         self._url = config.url + GATEWAY_PATH
 
+    def query(self, text: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        return self._post({"query": text, "variables": variables or {}})
+
+    def sample_page(self, spec: PassSpec, size: int) -> list[dict[str, Any]]:
+        page = self._fetch_page(spec, size, None)
+        return [edge["node"] for edge in page["edges"]]
+
     def fetch_endpoint_nodes(self) -> list[dict[str, Any]]:
         return list(self.fetch_pass(base_pass(self._config), lambda node: node).values())
 
