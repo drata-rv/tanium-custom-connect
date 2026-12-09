@@ -1,0 +1,102 @@
+import pytest
+
+from tanium_drata.config import (
+    load_drata_config,
+    load_drata_target,
+    load_tanium_config,
+)
+from tanium_drata.errors import ConfigError
+
+
+def test_tanium_defaults(env: dict[str, str]) -> None:
+    config = load_tanium_config(env)
+    assert config.url == "https://example-api.cloud.tanium.com"
+    assert config.page_size == 100
+    assert config.sensors.disk_encryption == "Storage Encryption Status"
+    assert config.sensors.screen_lock_timeout is None
+    assert config.sensors.auto_update is None
+
+
+def test_tanium_sensor_overrides_and_gap_sensors(env: dict[str, str]) -> None:
+    env["TANIUM_SENSOR_AUTO_UPDATE"] = "Example Auto Update Policy"
+    env["TANIUM_SENSOR_FIREWALL"] = "Example Firewall"
+    sensors = load_tanium_config(env).sensors
+    assert sensors.auto_update == "Example Auto Update Policy"
+    assert sensors.firewall == "Example Firewall"
+    assert "Example Auto Update Policy" in sensors.configured()
+
+
+def test_missing_variables_are_all_named(env: dict[str, str]) -> None:
+    del env["TANIUM_URL"]
+    del env["TANIUM_API_TOKEN"]
+    with pytest.raises(ConfigError, match="TANIUM_URL, TANIUM_API_TOKEN"):
+        load_tanium_config(env)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example-api.cloud.tanium.com",
+        "https://example-api.cloud.tanium.com/plugin/products/gateway/graphql",
+        "example-api.cloud.tanium.com",
+    ],
+)
+def test_tanium_url_must_be_https_origin(env: dict[str, str], url: str) -> None:
+    env["TANIUM_URL"] = url
+    with pytest.raises(ConfigError, match="TANIUM_URL"):
+        load_tanium_config(env)
+
+
+@pytest.mark.parametrize("size", ["0", "5001", "many", "-1"])
+def test_page_size_bounds(env: dict[str, str], size: str) -> None:
+    env["TANIUM_PAGE_SIZE"] = size
+    with pytest.raises(ConfigError, match="TANIUM_PAGE_SIZE"):
+        load_tanium_config(env)
+
+
+def test_page_size_accepts_documented_maximum(env: dict[str, str]) -> None:
+    env["TANIUM_PAGE_SIZE"] = "5000"
+    assert load_tanium_config(env).page_size == 5000
+
+
+def test_secrets_stay_out_of_repr(env: dict[str, str]) -> None:
+    assert "token-test-0001" not in repr(load_tanium_config(env))
+    assert "test-drata-key" not in repr(load_drata_config(env))
+
+
+def test_drata_defaults_to_us_host(env: dict[str, str]) -> None:
+    assert load_drata_config(env).base_url == "https://public-api.drata.com"
+
+
+def test_drata_region_host_is_accepted(env: dict[str, str]) -> None:
+    env["DRATA_BASE_URL"] = "https://public-api.eu.drata.com/"
+    assert load_drata_config(env).base_url == "https://public-api.eu.drata.com"
+
+
+def test_drata_base_url_rejects_api_path(env: dict[str, str]) -> None:
+    env["DRATA_BASE_URL"] = "https://public-api.drata.com/public/v2"
+    with pytest.raises(ConfigError, match="DRATA_BASE_URL"):
+        load_drata_config(env)
+
+
+def test_connection_id_must_be_numeric(env: dict[str, str]) -> None:
+    env["DRATA_CONNECTION_ID"] = "My Connection"
+    with pytest.raises(ConfigError, match="numeric"):
+        load_drata_config(env)
+
+
+def test_target_requires_resource_and_hash(env: dict[str, str]) -> None:
+    del env["DRATA_RESOURCE_ID"]
+    with pytest.raises(ConfigError, match="DRATA_RESOURCE_ID"):
+        load_drata_target(env)
+
+
+def test_target_hash_must_be_sha256_hex(env: dict[str, str]) -> None:
+    env["DRATA_EXPECTED_SCHEMA_HASH"] = "not-a-hash"
+    with pytest.raises(ConfigError, match="bootstrap"):
+        load_drata_target(env)
+
+
+def test_target_normalises_hash_case(env: dict[str, str]) -> None:
+    env["DRATA_EXPECTED_SCHEMA_HASH"] = "AB" * 32
+    assert load_drata_target(env).expected_schema_hash == "ab" * 32
