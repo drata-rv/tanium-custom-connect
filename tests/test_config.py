@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 
 from tanium_drata.config import (
@@ -184,3 +186,124 @@ def test_malformed_origins_are_config_errors(env: dict[str, str], url: str) -> N
 def test_origin_keeps_an_explicit_port(env: dict[str, str]) -> None:
     env["TANIUM_URL"] = "https://tanium.example.com:8443/"
     assert load_tanium_config(env).url == "https://tanium.example.com:8443"
+
+
+def test_modules_default_to_none_and_parse_a_list(env: dict[str, str]) -> None:
+    assert load_tanium_config(env).modules == frozenset()
+    env["TANIUM_MODULES"] = " software, patch ,"
+    assert load_tanium_config(env).modules == {"software", "patch"}
+
+
+def test_unknown_module_is_rejected(env: dict[str, str]) -> None:
+    env["TANIUM_MODULES"] = "software,quantum"
+    with pytest.raises(ConfigError, match="TANIUM_MODULES"):
+        load_tanium_config(env)
+
+
+def test_patch_sensors_are_off_unless_the_patch_module_is_on(env: dict[str, str]) -> None:
+    sensors = load_tanium_config(env).sensors
+    assert (sensors.patch_count, sensors.patch_aged, sensors.patch_compliance) == (None,) * 3
+    env["TANIUM_MODULES"] = "patch"
+    sensors = load_tanium_config(env).sensors
+    assert sensors.patch_count == "Patch - Applicable Patch Count"
+    assert sensors.patch_aged == "Patch - Has Aged Applicable Patches"
+    assert sensors.patch_compliance == "Patch - Patch List Compliance"
+
+
+def test_a_patch_sensor_can_be_switched_off_with_an_empty_value(env: dict[str, str]) -> None:
+    env["TANIUM_MODULES"] = "patch"
+    env["TANIUM_SENSOR_PATCH_COMPLIANCE"] = ""
+    assert load_tanium_config(env).sensors.patch_compliance is None
+
+
+def test_pass_page_sizes_have_defaults_and_bounds(env: dict[str, str]) -> None:
+    config = load_tanium_config(env)
+    assert (config.page_size, config.software_page_size, config.comply_page_size) == (100, 50, 25)
+    env["TANIUM_COMPLY_PAGE_SIZE"] = "5001"
+    with pytest.raises(ConfigError, match="TANIUM_COMPLY_PAGE_SIZE"):
+        load_tanium_config(env)
+    env["TANIUM_COMPLY_PAGE_SIZE"] = "10"
+    env["TANIUM_SOFTWARE_PAGE_SIZE"] = "0"
+    with pytest.raises(ConfigError, match="TANIUM_SOFTWARE_PAGE_SIZE"):
+        load_tanium_config(env)
+
+
+def test_finding_settings_default_and_override(env: dict[str, str]) -> None:
+    findings = load_tanium_config(env).findings
+    assert findings.fields["state"] == "state"
+    assert findings.fields["cveFirstFound"] == "absoluteFirstFoundDate"
+    assert (findings.fail_state, findings.error_category) == ("fail", "Error")
+    env["TANIUM_FINDING_FIELDS"] = '{"cveFirstFound": "absoluteFirstfoundDate"}'
+    env["TANIUM_COMPLY_FAIL_STATE"] = "Failed"
+    env["TANIUM_COMPLY_ERROR_CATEGORY"] = "ScanError"
+    findings = load_tanium_config(env).findings
+    assert findings.fields["cveFirstFound"] == "absoluteFirstfoundDate"
+    assert findings.fields["ruleId"] == "ruleId"
+    assert (findings.fail_state, findings.error_category) == ("Failed", "ScanError")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "{not json",
+        "[]",
+        '{"unknown": "x"}',
+        '{"state": "state } evil {"}',
+        '{"state": ""}',
+        '{"state": 5}',
+        '{"state": "1bad"}',
+    ],
+)
+def test_bad_finding_field_settings_are_rejected(env: dict[str, str], value: str) -> None:
+    env["TANIUM_FINDING_FIELDS"] = value
+    with pytest.raises(ConfigError, match="TANIUM_FINDING_FIELDS"):
+        load_tanium_config(env)
+
+
+def test_group_files_load_when_their_module_is_on(env: dict[str, str], tmp_path: Path) -> None:
+    software = tmp_path / "software.json"
+    rules = tmp_path / "rules.json"
+    software.write_text('{"unauthorized": ["^game"]}')
+    rules.write_text('{"default_accounts": ["guest"]}')
+    env.update(
+        TANIUM_MODULES="software,comply",
+        TANIUM_SOFTWARE_GROUPS_FILE=str(software),
+        TANIUM_RULE_GROUPS_FILE=str(rules),
+    )
+    config = load_tanium_config(env)
+    assert config.software_groups is not None
+    assert config.rule_groups is not None
+
+
+@pytest.mark.parametrize(
+    ("variable", "module"),
+    [("TANIUM_SOFTWARE_GROUPS_FILE", "software"), ("TANIUM_RULE_GROUPS_FILE", "comply")],
+)
+def test_group_files_need_their_module(
+    env: dict[str, str], tmp_path: Path, variable: str, module: str
+) -> None:
+    path = tmp_path / "groups.json"
+    path.write_text('{"g": ["x"]}')
+    env[variable] = str(path)
+    with pytest.raises(ConfigError, match=f"{module} module"):
+        load_tanium_config(env)
+
+
+def test_allow_empty_accepts_module_fields(env: dict[str, str]) -> None:
+    env["TANIUM_ALLOW_EMPTY_FIELDS"] = "complyLastScan,patchHasAged,installedSoftwareCount"
+    assert len(load_tanium_config(env).allow_empty_fields) == 3
+
+
+def test_optional_finding_fields_can_be_omitted_with_null(env: dict[str, str]) -> None:
+    env["TANIUM_FINDING_FIELDS"] = '{"profile": null, "category": null}'
+    fields = load_tanium_config(env).findings.fields
+    assert fields["profile"] is None
+    assert fields["category"] is None
+    assert fields["state"] == "state"
+
+
+@pytest.mark.parametrize("name", ["state", "ruleId", "severity"])
+def test_required_finding_fields_cannot_be_omitted(env: dict[str, str], name: str) -> None:
+    env["TANIUM_FINDING_FIELDS"] = f'{{"{name}": null}}'
+    with pytest.raises(ConfigError, match="cannot omit"):
+        load_tanium_config(env)

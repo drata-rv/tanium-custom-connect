@@ -1,4 +1,4 @@
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 
@@ -33,6 +33,68 @@ class Sentinel:
 
 
 @dataclass(frozen=True)
+class Application:
+    name: str
+    version: str | None
+
+
+@dataclass(frozen=True)
+class GroupMatch:
+    group: str
+    count: int
+    items: list[str]
+
+
+@dataclass(frozen=True)
+class ComplyStandard:
+    standard: str | None
+    standard_version: str | None
+    profile: str | None
+
+
+@dataclass(frozen=True)
+class SoftwareEvidence:
+    installed_software: list[Application] | None = None
+    installed_software_count: int | None = None
+    software_groups: list[GroupMatch] | None = None
+
+
+@dataclass(frozen=True)
+class ComplyEvidence:
+    comply_standards: list[ComplyStandard] | None = None
+    comply_last_scan: str | None = None
+    comply_fail_count: int | None = None
+    comply_error_count: int | None = None
+    comply_failed_rule_ids: list[str] | None = None
+    comply_rule_groups: list[GroupMatch] | None = None
+
+
+@dataclass(frozen=True)
+class VulnEvidence:
+    vuln_last_scan: str | None = None
+    vuln_critical_count: int | None = None
+    vuln_high_count: int | None = None
+    vuln_medium_count: int | None = None
+    vuln_low_count: int | None = None
+    vuln_other_count: int | None = None
+    vuln_oldest_critical_first_found: str | None = None
+    vuln_oldest_high_first_found: str | None = None
+    vuln_oldest_medium_first_found: str | None = None
+    vuln_oldest_low_first_found: str | None = None
+    vuln_critical_cve_ids: list[str] | None = None
+    vuln_high_cve_ids: list[str] | None = None
+
+
+@dataclass(frozen=True)
+class PatchEvidence:
+    patch_applicable_patch_count: list[str] | None = None
+    patch_has_aged_applicable_patches: list[str] | None = None
+    patch_list_compliance: list[str] | None = None
+    patch_applicable_count: int | None = None
+    patch_has_aged: bool | None = None
+
+
+@dataclass(frozen=True)
 class DeviceRecord:
     id: str
     name: str
@@ -59,15 +121,27 @@ class DeviceRecord:
     screen_lock_timeout: list[str] | None
     os_auto_update: list[str] | None
     antivirus_registered: list[str] | None
+    software: SoftwareEvidence = field(default_factory=SoftwareEvidence)
+    comply: ComplyEvidence = field(default_factory=ComplyEvidence)
+    vulnerabilities: VulnEvidence = field(default_factory=VulnEvidence)
+    patch: PatchEvidence = field(default_factory=PatchEvidence)
 
     def to_payload(self) -> dict[str, Any]:
-        payload: dict[str, Any] = _camel_keys(asdict(self))
+        data = asdict(self)
+        for group in EVIDENCE_GROUPS:
+            data.update(data.pop(group))
+        payload: dict[str, Any] = _camel_keys(data)
         return payload
+
+
+EVIDENCE_GROUPS = ("software", "comply", "vulnerabilities", "patch")
 
 
 def _camel_keys(value: Any) -> Any:
     if isinstance(value, dict):
         return {_camel(key): _camel_keys(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_camel_keys(item) for item in value]
     return value
 
 

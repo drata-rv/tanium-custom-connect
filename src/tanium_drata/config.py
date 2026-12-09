@@ -1,11 +1,15 @@
+import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from tanium_drata.errors import ConfigError
+from tanium_drata.groups import Groups, load_groups
 
 DEFAULT_PAGE_SIZE = 100
+DEFAULT_SOFTWARE_PAGE_SIZE = 50
+DEFAULT_COMPLY_PAGE_SIZE = 25
 MAX_PAGE_SIZE = 5000
 DEFAULT_DRATA_URL = "https://public-api.drata.com"
 
@@ -17,7 +21,36 @@ SENSOR_ENV_DEFAULTS: Mapping[str, str | None] = {
     "TANIUM_SENSOR_ANTIVIRUS": "Windows Security Center Registered Antivirus Software",
     "TANIUM_SENSOR_SCREEN_LOCK_TIMEOUT": None,
     "TANIUM_SENSOR_AUTO_UPDATE": None,
+    "TANIUM_SENSOR_PATCH_COUNT": "Patch - Applicable Patch Count",
+    "TANIUM_SENSOR_PATCH_AGED": "Patch - Has Aged Applicable Patches",
+    "TANIUM_SENSOR_PATCH_COMPLIANCE": "Patch - Patch List Compliance",
 }
+
+MODULES = frozenset({"software", "comply", "vulnerabilities", "patch"})
+PATCH_SENSOR_VARIABLES = (
+    "TANIUM_SENSOR_PATCH_COUNT",
+    "TANIUM_SENSOR_PATCH_AGED",
+    "TANIUM_SENSOR_PATCH_COMPLIANCE",
+)
+
+# Logical name to Tanium GraphQL field name. Not confirmed on a live tenant; run the probe command.
+FINDING_FIELD_DEFAULTS: Mapping[str, str] = {
+    "standard": "standard",
+    "standardVersion": "standardVersion",
+    "profile": "profile",
+    "ruleId": "ruleId",
+    "state": "state",
+    "category": "category",
+    "complianceScanDate": "lastScanDate",
+    "cveId": "cveId",
+    "severity": "severity",
+    "cveScanDate": "lastScanDate",
+    "cveFirstFound": "absoluteFirstFoundDate",
+}
+REQUIRED_FINDING_FIELDS = frozenset({"state", "ruleId", "severity"})
+DEFAULT_FAIL_STATE = "fail"
+DEFAULT_ERROR_CATEGORY = "Error"
+GRAPHQL_NAME = re.compile(r"[_A-Za-z][_0-9A-Za-z]*")
 
 
 SENSOR_FIELD_NAMES = (
@@ -27,8 +60,18 @@ SENSOR_FIELD_NAMES = (
     "antivirusRegistered",
     "screenLockTimeout",
     "osAutoUpdate",
+    "patchApplicablePatchCount",
+    "patchHasAgedApplicablePatches",
+    "patchListCompliance",
 )
+PATCH_SENSOR_FIELDS = SENSOR_FIELD_NAMES[-3:]
 OPTIONAL_FIELD_GROUPS = frozenset({"isEncrypted", "primaryUser", "sentinel"})
+MODULE_GUARDED_FIELDS: Mapping[str, tuple[str, ...]] = {
+    "software": ("installedSoftwareCount",),
+    "comply": ("complyFailCount", "complyLastScan"),
+    "vulnerabilities": ("vulnCriticalCount", "vulnLastScan"),
+    "patch": ("patchApplicableCount", "patchHasAged"),
+}
 
 
 @dataclass(frozen=True)
@@ -39,6 +82,9 @@ class SensorNames:
     antivirus: str | None
     screen_lock_timeout: str | None
     auto_update: str | None
+    patch_count: str | None
+    patch_aged: str | None
+    patch_compliance: str | None
 
     def by_field(self) -> dict[str, str | None]:
         names = (
@@ -48,11 +94,21 @@ class SensorNames:
             self.antivirus,
             self.screen_lock_timeout,
             self.auto_update,
+            self.patch_count,
+            self.patch_aged,
+            self.patch_compliance,
         )
         return dict(zip(SENSOR_FIELD_NAMES, names, strict=True))
 
     def configured(self) -> list[str]:
         return [name for name in self.by_field().values() if name]
+
+
+@dataclass(frozen=True)
+class FindingConfig:
+    fields: Mapping[str, str | None]
+    fail_state: str
+    error_category: str
 
 
 @dataclass(frozen=True)
@@ -63,6 +119,12 @@ class TaniumConfig:
     sensors: SensorNames
     skip_fields: frozenset[str]
     allow_empty_fields: frozenset[str]
+    modules: frozenset[str]
+    software_page_size: int
+    comply_page_size: int
+    findings: FindingConfig
+    software_groups: Groups | None
+    rule_groups: Groups | None
 
 
 @dataclass(frozen=True)
@@ -80,19 +142,33 @@ class DrataTarget:
 
 def load_tanium_config(env: Mapping[str, str]) -> TaniumConfig:
     values = _require(env, ["TANIUM_URL", "TANIUM_API_TOKEN"])
+    modules = _name_set(env.get("TANIUM_MODULES"), MODULES, "TANIUM_MODULES")
+    guarded = frozenset(name for names in MODULE_GUARDED_FIELDS.values() for name in names)
     return TaniumConfig(
         url=_origin(values["TANIUM_URL"], "TANIUM_URL"),
         api_token=_header_safe(values["TANIUM_API_TOKEN"], "TANIUM_API_TOKEN"),
-        page_size=_page_size(env.get("TANIUM_PAGE_SIZE")),
-        sensors=_sensor_names(env),
+        page_size=_page_size(env.get("TANIUM_PAGE_SIZE"), DEFAULT_PAGE_SIZE, "TANIUM_PAGE_SIZE"),
+        sensors=_sensor_names(env, modules),
         skip_fields=_name_set(
             env.get("TANIUM_SKIP_FIELDS"), OPTIONAL_FIELD_GROUPS, "TANIUM_SKIP_FIELDS"
         ),
         allow_empty_fields=_name_set(
             env.get("TANIUM_ALLOW_EMPTY_FIELDS"),
-            frozenset(SENSOR_FIELD_NAMES) | OPTIONAL_FIELD_GROUPS,
+            frozenset(SENSOR_FIELD_NAMES) | OPTIONAL_FIELD_GROUPS | guarded,
             "TANIUM_ALLOW_EMPTY_FIELDS",
         ),
+        modules=modules,
+        software_page_size=_page_size(
+            env.get("TANIUM_SOFTWARE_PAGE_SIZE"),
+            DEFAULT_SOFTWARE_PAGE_SIZE,
+            "TANIUM_SOFTWARE_PAGE_SIZE",
+        ),
+        comply_page_size=_page_size(
+            env.get("TANIUM_COMPLY_PAGE_SIZE"), DEFAULT_COMPLY_PAGE_SIZE, "TANIUM_COMPLY_PAGE_SIZE"
+        ),
+        findings=_finding_config(env),
+        software_groups=_groups(env, "TANIUM_SOFTWARE_GROUPS_FILE", modules, "software"),
+        rule_groups=_groups(env, "TANIUM_RULE_GROUPS_FILE", modules, "comply"),
     )
 
 
@@ -165,12 +241,60 @@ def _numeric_id(value: str, name: str) -> str:
     return value
 
 
-def _page_size(raw: str | None) -> int:
+def _page_size(raw: str | None, default: int, variable: str) -> int:
     if not raw:
-        return DEFAULT_PAGE_SIZE
+        return default
     if not raw.isdigit() or not 1 <= int(raw) <= MAX_PAGE_SIZE:
-        raise ConfigError(f"TANIUM_PAGE_SIZE must be between 1 and {MAX_PAGE_SIZE}, got {raw!r}")
+        raise ConfigError(f"{variable} must be between 1 and {MAX_PAGE_SIZE}, got {raw!r}")
     return int(raw)
+
+
+def _groups(
+    env: Mapping[str, str], variable: str, modules: frozenset[str], module: str
+) -> Groups | None:
+    groups = load_groups(env.get(variable), variable)
+    if groups is not None and module not in modules:
+        raise ConfigError(f"{variable} is set but the {module} module is not in TANIUM_MODULES")
+    return groups
+
+
+def _finding_config(env: Mapping[str, str]) -> FindingConfig:
+    return FindingConfig(
+        fields=_finding_fields(env.get("TANIUM_FINDING_FIELDS")),
+        fail_state=_text_setting(env.get("TANIUM_COMPLY_FAIL_STATE"), DEFAULT_FAIL_STATE),
+        error_category=_text_setting(
+            env.get("TANIUM_COMPLY_ERROR_CATEGORY"), DEFAULT_ERROR_CATEGORY
+        ),
+    )
+
+
+def _text_setting(raw: str | None, default: str) -> str:
+    return (raw or "").strip() or default
+
+
+def _finding_fields(raw: str | None) -> Mapping[str, str | None]:
+    if not raw or not raw.strip():
+        return dict(FINDING_FIELD_DEFAULTS)
+    try:
+        overrides = json.loads(raw)
+    except ValueError as exc:
+        raise ConfigError(f"TANIUM_FINDING_FIELDS is not valid JSON: {exc}") from exc
+    if not isinstance(overrides, dict):
+        raise ConfigError("TANIUM_FINDING_FIELDS must be a JSON object")
+    unknown = sorted(set(overrides) - set(FINDING_FIELD_DEFAULTS))
+    if unknown:
+        raise ConfigError(f"TANIUM_FINDING_FIELDS has unknown names {unknown}")
+    bad = sorted(k for k, v in overrides.items() if v is not None and not _is_graphql_name(v))
+    if bad:
+        raise ConfigError(f"TANIUM_FINDING_FIELDS values must be GraphQL field names: {bad}")
+    required = sorted(k for k, v in overrides.items() if v is None and k in REQUIRED_FINDING_FIELDS)
+    if required:
+        raise ConfigError(f"TANIUM_FINDING_FIELDS cannot omit {required}: the counts need them")
+    return {**FINDING_FIELD_DEFAULTS, **overrides}
+
+
+def _is_graphql_name(value: object) -> bool:
+    return isinstance(value, str) and GRAPHQL_NAME.fullmatch(value) is not None
 
 
 def _sensor_setting(raw: str | None, default: str | None) -> str | None:
@@ -179,11 +303,13 @@ def _sensor_setting(raw: str | None, default: str | None) -> str | None:
     return raw.strip() or None
 
 
-def _sensor_names(env: Mapping[str, str]) -> SensorNames:
+def _sensor_names(env: Mapping[str, str], modules: frozenset[str]) -> SensorNames:
     resolved = {
         name: _sensor_setting(env.get(name), default)
         for name, default in SENSOR_ENV_DEFAULTS.items()
     }
+    if "patch" not in modules:
+        resolved.update(dict.fromkeys(PATCH_SENSOR_VARIABLES))
     return SensorNames(
         disk_encryption=resolved["TANIUM_SENSOR_DISK_ENCRYPTION"],
         firewall=resolved["TANIUM_SENSOR_FIREWALL"],
@@ -191,4 +317,7 @@ def _sensor_names(env: Mapping[str, str]) -> SensorNames:
         antivirus=resolved["TANIUM_SENSOR_ANTIVIRUS"],
         screen_lock_timeout=resolved["TANIUM_SENSOR_SCREEN_LOCK_TIMEOUT"],
         auto_update=resolved["TANIUM_SENSOR_AUTO_UPDATE"],
+        patch_count=resolved["TANIUM_SENSOR_PATCH_COUNT"],
+        patch_aged=resolved["TANIUM_SENSOR_PATCH_AGED"],
+        patch_compliance=resolved["TANIUM_SENSOR_PATCH_COMPLIANCE"],
     )

@@ -1,26 +1,36 @@
 import logging
 from collections import Counter
-from collections.abc import Iterable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, TypeVar
 
-from tanium_drata.config import SensorNames
+from tanium_drata.config import PATCH_SENSOR_FIELDS, SensorNames
 from tanium_drata.errors import MappingError
+from tanium_drata.markers import is_unavailable
 from tanium_drata.models import (
+    ComplyEvidence,
     DeviceRecord,
     OperatingSystem,
+    PatchEvidence,
     PrimaryUser,
     Sentinel,
+    SoftwareEvidence,
+    VulnEvidence,
     WindowsDefender,
 )
+from tanium_drata.reducers import parse_count, parse_flag
 
 logger = logging.getLogger(__name__)
 
-NO_RESULTS_MARKER = "[no results]"
-SENSOR_ERROR_PREFIX = "TSE-Error"
+E = TypeVar("E")
 
 
-def is_unavailable(text: str) -> bool:
-    return text == NO_RESULTS_MARKER or text.startswith(SENSOR_ERROR_PREFIX)
+@dataclass(frozen=True)
+class Enrichment:
+    modules: frozenset[str] = frozenset()
+    software: Mapping[str, SoftwareEvidence] | None = None
+    comply: Mapping[str, ComplyEvidence] | None = None
+    vulnerabilities: Mapping[str, VulnEvidence] | None = None
 
 
 class GapLog:
@@ -66,17 +76,21 @@ def map_endpoints(
     nodes: Iterable[Mapping[str, Any]],
     sensors: SensorNames,
     skip_fields: frozenset[str] = frozenset(),
+    enrichment: Enrichment = Enrichment(),
 ) -> list[DeviceRecord]:
     gaps = GapLog(skip_fields)
     for field_name, sensor in sensors.by_field().items():
-        if sensor is None:
+        patch_off = field_name in PATCH_SENSOR_FIELDS and "patch" not in enrichment.modules
+        if sensor is None and not patch_off:
             gaps.unconfigured(field_name)
-    records = [_map_node(node, sensors, gaps) for node in nodes]
+    records = [_map_node(node, sensors, gaps, enrichment) for node in nodes]
     gaps.report(len(records))
     return records
 
 
-def _map_node(node: Mapping[str, Any], sensors: SensorNames, gaps: GapLog) -> DeviceRecord:
+def _map_node(
+    node: Mapping[str, Any], sensors: SensorNames, gaps: GapLog, enrichment: Enrichment
+) -> DeviceRecord:
     text = _TextReader(node, gaps).read
     user = _TextReader(_object(node, "primaryUser"), gaps).read
     os_info = _TextReader(_object(node, "os"), gaps).read
@@ -117,7 +131,62 @@ def _map_node(node: Mapping[str, Any], sensors: SensorNames, gaps: GapLog) -> De
         ),
         os_auto_update=_reading(readings, sensors.auto_update, "osAutoUpdate", gaps),
         antivirus_registered=_reading(readings, sensors.antivirus, "antivirusRegistered", gaps),
+        software=_evidence(
+            enrichment.software, node, SoftwareEvidence, "installedSoftwareCount", gaps
+        ),
+        comply=_evidence(enrichment.comply, node, ComplyEvidence, "complyFailCount", gaps),
+        vulnerabilities=_evidence(
+            enrichment.vulnerabilities, node, VulnEvidence, "vulnCriticalCount", gaps
+        ),
+        patch=_patch(readings, sensors, enrichment.modules, gaps),
     )
+
+
+def _evidence(
+    found: Mapping[str, E] | None,
+    node: Mapping[str, Any],
+    empty: Callable[[], E],
+    label: str,
+    gaps: GapLog,
+) -> E:
+    if found is None:
+        return empty()
+    evidence = found.get(str(node["id"]))
+    if evidence is None:
+        gaps.missing(label)
+        return empty()
+    return evidence
+
+
+def _patch(
+    readings: Mapping[str, list[str]], sensors: SensorNames, modules: frozenset[str], gaps: GapLog
+) -> PatchEvidence:
+    if "patch" not in modules:
+        return PatchEvidence()
+    count = _reading(readings, sensors.patch_count, "patchApplicablePatchCount", gaps)
+    aged = _reading(readings, sensors.patch_aged, "patchHasAgedApplicablePatches", gaps)
+    compliance = _reading(readings, sensors.patch_compliance, "patchListCompliance", gaps)
+    return PatchEvidence(
+        patch_applicable_patch_count=count,
+        patch_has_aged_applicable_patches=aged,
+        patch_list_compliance=compliance,
+        patch_applicable_count=_parsed(parse_count, count, "patchApplicableCount", gaps),
+        patch_has_aged=_parsed(parse_flag, aged, "patchHasAged", gaps),
+    )
+
+
+def _parsed(
+    parse: Callable[[list[str] | None], E | None],
+    values: list[str] | None,
+    label: str,
+    gaps: GapLog,
+) -> E | None:
+    if values is None:
+        return None
+    result = parse(values)
+    if result is None:
+        gaps.missing(label)
+    return result
 
 
 def _windows_defender(node: Mapping[str, Any], gaps: GapLog) -> WindowsDefender:

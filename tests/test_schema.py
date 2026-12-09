@@ -1,10 +1,12 @@
 import copy
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 from jsonschema import Draft7Validator
 
+from gateway import PATCH_SENSORS, PATCH_VALUES, enrichment_from_fixtures
 from tanium_drata.config import load_tanium_config
 from tanium_drata.errors import SchemaMismatchError
 from tanium_drata.mapping import map_endpoints
@@ -129,3 +131,70 @@ def test_unknown_extra_field_is_tolerated(
     extended = copy.deepcopy(payloads[0])
     extended["futureField"] = "kept"
     validate_payloads([extended], schema)
+
+
+def populated_payload(
+    env: dict[str, str], tmp_path: Path, load_fixture: Callable[[str], Any]
+) -> dict[str, Any]:
+    env["TANIUM_MODULES"] = "software,comply,vulnerabilities,patch"
+    software = tmp_path / "software.json"
+    rules = tmp_path / "rules.json"
+    software.write_text('{"unauthorized": ["^torrent"]}')
+    rules.write_text('{"logging": ["audit"]}')
+    env["TANIUM_SOFTWARE_GROUPS_FILE"] = str(software)
+    env["TANIUM_RULE_GROUPS_FILE"] = str(rules)
+    config = load_tanium_config(env)
+    node = load_fixture("tanium_endpoints_page1.json")["data"]["endpoints"]["edges"][0]["node"]
+    node["sensorReadings"]["columns"] += [
+        {"name": s, "values": v, "sensor": {"name": s}}
+        for s, v in zip(PATCH_SENSORS, PATCH_VALUES["100001"], strict=True)
+    ]
+    enrichment = enrichment_from_fixtures(load_fixture, config)
+    return map_endpoints([node], config.sensors, config.skip_fields, enrichment)[0].to_payload()
+
+
+def test_a_record_with_every_module_populated_validates_and_has_exactly_the_schema_keys(
+    schema: dict[str, Any], env: dict[str, str], tmp_path: Path, load_fixture: Callable[[str], Any]
+) -> None:
+    payload = populated_payload(env, tmp_path, load_fixture)
+    assert set(payload) == set(schema["properties"])
+    assert payload["softwareGroups"] and payload["complyRuleGroups"]
+    assert payload["patchApplicableCount"] == 3
+    validate_payloads([payload], schema)
+
+
+def test_array_item_objects_also_set_both_flags_explicitly(schema: dict[str, Any]) -> None:
+    items = [
+        (name, prop["items"])
+        for name, prop in schema["properties"].items()
+        if isinstance(prop.get("items"), dict) and prop["items"].get("type") == "object"
+    ]
+    assert {name for name, _ in items} == {
+        "installedSoftware",
+        "softwareGroups",
+        "complyStandards",
+        "complyRuleGroups",
+    }
+    for name, item in items:
+        assert item["additionalProperties"] is True, name
+        assert item["required"] == list(item["properties"]), name
+
+
+def test_counts_are_numbers_and_dates_are_text(schema: dict[str, Any]) -> None:
+    properties = schema["properties"]
+    for name in (
+        "installedSoftwareCount",
+        "complyFailCount",
+        "vulnCriticalCount",
+        "patchApplicableCount",
+    ):
+        assert properties[name]["type"] == ["number", "null"], name
+    for name in ("complyLastScan", "vulnLastScan", "vulnOldestCriticalFirstFound"):
+        assert properties[name]["type"] == ["string", "null"], name
+    assert properties["patchHasAged"]["type"] == ["boolean", "null"]
+
+
+def test_every_new_module_field_is_nullable(schema: dict[str, Any]) -> None:
+    for name in schema["properties"]:
+        if name.startswith(("installed", "software", "comply", "vuln", "patch")):
+            assert "null" in schema["properties"][name]["type"], name

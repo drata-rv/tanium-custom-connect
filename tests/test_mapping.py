@@ -1,12 +1,14 @@
 import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from gateway import PATCH_SENSORS, PATCH_VALUES, enrichment_from_fixtures
 from tanium_drata.config import SensorNames, load_tanium_config
 from tanium_drata.errors import MappingError
-from tanium_drata.mapping import map_endpoints
+from tanium_drata.mapping import Enrichment, map_endpoints
 from tanium_drata.models import DeviceRecord
 
 Nodes = list[dict[str, Any]]
@@ -266,3 +268,169 @@ def test_other_flag_errors_do_not_mention_skipping(nodes: Nodes, sensors: Sensor
     with pytest.raises(MappingError) as caught:
         map_endpoints(nodes, sensors)
     assert "TANIUM_SKIP_FIELDS" not in str(caught.value)
+
+
+ALL_MODULES = "software,comply,vulnerabilities,patch"
+
+
+def cis_env(env: dict[str, str], tmp_path: Path, groups: bool = True) -> dict[str, str]:
+    env["TANIUM_MODULES"] = ALL_MODULES
+    if groups:
+        software = tmp_path / "software.json"
+        rules = tmp_path / "rules.json"
+        software.write_text('{"unauthorized": ["^torrent"]}')
+        rules.write_text('{"logging": ["audit"]}')
+        env["TANIUM_SOFTWARE_GROUPS_FILE"] = str(software)
+        env["TANIUM_RULE_GROUPS_FILE"] = str(rules)
+    return env
+
+
+@pytest.fixture
+def cis_payloads(
+    env: dict[str, str], tmp_path: Path, nodes: Nodes, load_fixture: Callable[[str], Any]
+) -> dict[str, dict[str, Any]]:
+    config = load_tanium_config(cis_env(env, tmp_path))
+    for node in nodes:
+        values = PATCH_VALUES[str(node["id"])]
+        node["sensorReadings"]["columns"] += [
+            {"name": sensor, "values": value, "sensor": {"name": sensor}}
+            for sensor, value in zip(PATCH_SENSORS, values, strict=True)
+        ]
+    enrichment = enrichment_from_fixtures(load_fixture, config)
+    records = map_endpoints(nodes, config.sensors, config.skip_fields, enrichment)
+    return {record.id: record.to_payload() for record in records}
+
+
+def test_modules_off_leave_every_module_field_null_and_silent(
+    nodes: Nodes, sensors: SensorNames, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        payload = map_endpoints(nodes, sensors)[0].to_payload()
+    module_fields = [
+        k for k in payload if k.startswith(("installed", "software", "comply", "vuln", "patch"))
+    ]
+    assert len(module_fields) == 26
+    assert all(payload[key] is None for key in module_fields)
+    assert "patch" not in caplog.text.casefold()
+    assert "installedSoftware" not in caplog.text
+
+
+def test_software_evidence_reaches_the_payload_with_camel_case_keys(
+    cis_payloads: dict[str, dict[str, Any]],
+) -> None:
+    payload = cis_payloads["100001"]
+    assert payload["installedSoftware"] == [
+        {"name": "Example Browser", "version": "120.0"},
+        {"name": "Office Suite", "version": "16.0"},
+        {"name": "Torrent Client", "version": "3.1"},
+    ]
+    assert payload["installedSoftwareCount"] == 3
+    assert payload["softwareGroups"] == [
+        {"group": "unauthorized", "count": 1, "items": ["Torrent Client 3.1"]}
+    ]
+    assert cis_payloads["100004"]["installedSoftware"] == []
+    assert cis_payloads["100004"]["installedSoftwareCount"] == 0
+
+
+def test_comply_and_vulnerability_evidence_reach_the_payload(
+    cis_payloads: dict[str, dict[str, Any]],
+) -> None:
+    payload = cis_payloads["100001"]
+    assert payload["complyStandards"] == [
+        {"standard": "CIS", "standardVersion": "3.0.0", "profile": "Level 1"}
+    ]
+    assert (payload["complyFailCount"], payload["complyErrorCount"]) == (2, 1)
+    assert payload["complyLastScan"] == "2026-12-07T02:00:00Z"
+    assert payload["complyFailedRuleIds"] == [
+        "rule_audit_process_creation",
+        "rule_guest_account_disabled",
+    ]
+    assert payload["complyRuleGroups"] == [
+        {"group": "logging", "count": 1, "items": ["rule_audit_process_creation"]}
+    ]
+    assert payload["vulnCriticalCount"] == 1
+    assert payload["vulnOldestHighFirstFound"] == "2026-10-01T00:00:00Z"
+    assert payload["vulnCriticalCveIds"] == ["CVE-2026-0001"]
+    assert payload["vulnLastScan"] == "2026-12-06T00:00:00Z"
+
+
+def test_an_endpoint_with_empty_findings_has_zero_counts_not_nulls(
+    cis_payloads: dict[str, dict[str, Any]],
+) -> None:
+    payload = cis_payloads["100004"]
+    assert (payload["complyFailCount"], payload["vulnCriticalCount"]) == (0, 0)
+    assert payload["complyLastScan"] is None
+    assert payload["vulnOldestCriticalFirstFound"] is None
+
+
+def test_an_endpoint_missing_from_a_pass_is_null_and_reported_once(
+    env: dict[str, str],
+    tmp_path: Path,
+    nodes: Nodes,
+    load_fixture: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = load_tanium_config(cis_env(env, tmp_path))
+    enrichment = enrichment_from_fixtures(load_fixture, config)
+    with caplog.at_level(logging.WARNING):
+        records = map_endpoints(nodes, config.sensors, config.skip_fields, enrichment)
+    missing = {r.id: r.to_payload() for r in records}["100003"]
+    assert missing["complyFailCount"] is None
+    assert missing["vulnCriticalCount"] is None
+    assert missing["installedSoftwareCount"] == 1
+    assert "complyFailCount: Tanium supplied no value on 1 of 4" in caplog.text
+    assert "vulnCriticalCount: Tanium supplied no value on 1 of 4" in caplog.text
+
+
+def test_patch_sensor_text_is_parsed_strictly_and_raw_values_are_kept(
+    cis_payloads: dict[str, dict[str, Any]],
+) -> None:
+    first = cis_payloads["100001"]
+    assert first["patchApplicablePatchCount"] == ["3"]
+    assert (first["patchApplicableCount"], first["patchHasAged"]) == (3, True)
+    assert first["patchListCompliance"] == ["Compliant"]
+    second = cis_payloads["100002"]
+    assert (second["patchApplicableCount"], second["patchHasAged"]) == (0, False)
+    assert (
+        cis_payloads["100004"]["patchApplicableCount"],
+        cis_payloads["100004"]["patchHasAged"],
+    ) == (12, True)
+
+
+def test_unavailable_patch_sensors_leave_raw_and_parsed_fields_null(
+    cis_payloads: dict[str, dict[str, Any]],
+) -> None:
+    payload = cis_payloads["100003"]
+    assert payload["patchApplicablePatchCount"] is None
+    assert payload["patchApplicableCount"] is None
+    assert payload["patchHasAged"] is None
+
+
+def test_unparseable_patch_values_keep_the_raw_text_and_log_a_gap(
+    env: dict[str, str], tmp_path: Path, nodes: Nodes, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = load_tanium_config(cis_env(env, tmp_path, groups=False))
+    nodes[0]["sensorReadings"]["columns"] += [
+        {"name": PATCH_SENSORS[0], "values": ["Many"], "sensor": {"name": PATCH_SENSORS[0]}},
+        {"name": PATCH_SENSORS[1], "values": ["Maybe"], "sensor": {"name": PATCH_SENSORS[1]}},
+    ]
+    with caplog.at_level(logging.WARNING):
+        record = map_endpoints(nodes[:1], config.sensors, frozenset(), Enrichment(config.modules))[
+            0
+        ]
+    payload = record.to_payload()
+    assert payload["patchApplicablePatchCount"] == ["Many"]
+    assert payload["patchApplicableCount"] is None
+    assert payload["patchHasAged"] is None
+    assert "patchApplicableCount: Tanium supplied no value" in caplog.text
+
+
+def test_a_disabled_patch_sensor_is_reported_as_unconfigured_when_the_module_is_on(
+    env: dict[str, str], tmp_path: Path, nodes: Nodes, caplog: pytest.LogCaptureFixture
+) -> None:
+    cis_env(env, tmp_path, groups=False)
+    env["TANIUM_SENSOR_PATCH_COMPLIANCE"] = ""
+    config = load_tanium_config(env)
+    with caplog.at_level(logging.WARNING):
+        map_endpoints(nodes, config.sensors, frozenset(), Enrichment(config.modules))
+    assert "patchListCompliance: no Tanium source configured" in caplog.text

@@ -271,6 +271,274 @@
       "items": {
         "type": "string"
       }
+    },
+    "installedSoftware": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "installedSoftwareCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "softwareGroups": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "count": {
+            "type": "number"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "group",
+          "count",
+          "items"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "complyStandards": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "standard": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "standardVersion": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "profile": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "standard",
+          "standardVersion",
+          "profile"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "complyLastScan": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "complyFailCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "complyErrorCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "complyFailedRuleIds": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "complyRuleGroups": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "group": {
+            "type": "string"
+          },
+          "count": {
+            "type": "number"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "group",
+          "count",
+          "items"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "vulnLastScan": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vulnCriticalCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vulnHighCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vulnMediumCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vulnLowCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vulnOtherCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vulnOldestCriticalFirstFound": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vulnOldestHighFirstFound": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vulnOldestMediumFirstFound": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vulnOldestLowFirstFound": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "vulnCriticalCveIds": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "vulnHighCveIds": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "patchApplicablePatchCount": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "patchHasAgedApplicablePatches": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "patchListCompliance": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "patchApplicableCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "patchHasAged": {
+      "type": [
+        "boolean",
+        "null"
+      ]
     }
   },
   "required": [
@@ -298,7 +566,33 @@
     "screenSaverActive",
     "screenLockTimeout",
     "osAutoUpdate",
-    "antivirusRegistered"
+    "antivirusRegistered",
+    "installedSoftware",
+    "installedSoftwareCount",
+    "softwareGroups",
+    "complyStandards",
+    "complyLastScan",
+    "complyFailCount",
+    "complyErrorCount",
+    "complyFailedRuleIds",
+    "complyRuleGroups",
+    "vulnLastScan",
+    "vulnCriticalCount",
+    "vulnHighCount",
+    "vulnMediumCount",
+    "vulnLowCount",
+    "vulnOtherCount",
+    "vulnOldestCriticalFirstFound",
+    "vulnOldestHighFirstFound",
+    "vulnOldestMediumFirstFound",
+    "vulnOldestLowFirstFound",
+    "vulnCriticalCveIds",
+    "vulnHighCveIds",
+    "patchApplicablePatchCount",
+    "patchHasAgedApplicablePatches",
+    "patchListCompliance",
+    "patchApplicableCount",
+    "patchHasAged"
   ],
   "additionalProperties": true
 }

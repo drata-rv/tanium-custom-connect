@@ -1,0 +1,16 @@
+{
+  "data": {
+    "endpoints": {
+      "edges": [
+        {
+          "node": {
+            "id": "100003",
+            "installedApplications": [{ "name": "Example Service", "version": null }]
+          }
+        },
+        { "node": { "id": "100004", "installedApplications": [] } }
+      ],
+      "pageInfo": { "hasNextPage": false, "endCursor": "software-cursor-end" }
+    }
+  }
+}

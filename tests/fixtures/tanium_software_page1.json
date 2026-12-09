@@ -1,0 +1,28 @@
+{
+  "data": {
+    "endpoints": {
+      "edges": [
+        {
+          "node": {
+            "id": "100001",
+            "installedApplications": [
+              { "name": "Office Suite", "version": "16.0" },
+              { "name": "Example Browser", "version": "120.0" },
+              { "name": "Torrent Client", "version": "3.1" }
+            ]
+          }
+        },
+        {
+          "node": {
+            "id": "100002",
+            "installedApplications": [
+              { "name": "Example Browser", "version": "119.0" },
+              { "name": "Office Suite", "version": "16.1" }
+            ]
+          }
+        }
+      ],
+      "pageInfo": { "hasNextPage": true, "endCursor": "software-cursor-2" }
+    }
+  }
+}

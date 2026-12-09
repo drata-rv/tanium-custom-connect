@@ -1,0 +1,106 @@
+{
+  "data": {
+    "endpoints": {
+      "edges": [
+        {
+          "node": {
+            "id": "100001",
+            "compliance": {
+              "complianceFindings": [
+                {
+                  "standard": "CIS",
+                  "standardVersion": "3.0.0",
+                  "profile": "Level 1",
+                  "ruleId": "rule_guest_account_disabled",
+                  "state": "fail",
+                  "category": "Account",
+                  "lastScanDate": "2026-12-07T02:00:00Z"
+                },
+                {
+                  "standard": "CIS",
+                  "standardVersion": "3.0.0",
+                  "profile": "Level 1",
+                  "ruleId": "rule_audit_process_creation",
+                  "state": "fail",
+                  "category": "Logging",
+                  "lastScanDate": "2026-12-07T02:00:00Z"
+                },
+                {
+                  "standard": "CIS",
+                  "standardVersion": "3.0.0",
+                  "profile": "Level 1",
+                  "ruleId": "rule_password_length",
+                  "state": "pass",
+                  "category": "Account",
+                  "lastScanDate": "2026-12-06T02:00:00Z"
+                },
+                {
+                  "standard": "CIS",
+                  "standardVersion": "3.0.0",
+                  "profile": "Level 1",
+                  "ruleId": "rule_unreadable",
+                  "state": "pass",
+                  "category": "Error",
+                  "lastScanDate": "2026-12-05T02:00:00Z"
+                }
+              ],
+              "cveFindings": [
+                {
+                  "cveId": "CVE-2026-0001",
+                  "severity": "Critical",
+                  "lastScanDate": "2026-12-06T00:00:00Z",
+                  "absoluteFirstFoundDate": "2026-11-20T00:00:00Z"
+                },
+                {
+                  "cveId": "CVE-2026-0002",
+                  "severity": "High",
+                  "lastScanDate": "2026-12-06T00:00:00Z",
+                  "absoluteFirstFoundDate": "2026-10-01T00:00:00Z"
+                },
+                {
+                  "cveId": "CVE-2026-0003",
+                  "severity": "Medium",
+                  "lastScanDate": "2026-12-05T00:00:00Z",
+                  "absoluteFirstFoundDate": "2026-12-01T00:00:00Z"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "node": {
+            "id": "100002",
+            "compliance": {
+              "complianceFindings": [
+                {
+                  "standard": "CIS",
+                  "standardVersion": "2.0.0",
+                  "profile": "Level 2",
+                  "ruleId": "rule_screen_lock",
+                  "state": "pass",
+                  "category": "Session",
+                  "lastScanDate": "2026-12-08T02:00:00Z"
+                }
+              ],
+              "cveFindings": []
+            }
+          }
+        },
+        { "node": { "id": "100003", "compliance": null } },
+        {
+          "node": {
+            "id": "100004",
+            "compliance": { "complianceFindings": [], "cveFindings": [] }
+          }
+        },
+        {
+          "node": {
+            "id": "999999",
+            "compliance": { "complianceFindings": [], "cveFindings": [] }
+          }
+        }
+      ],
+      "pageInfo": { "hasNextPage": false, "endCursor": "findings-cursor-end" }
+    }
+  }
+}
