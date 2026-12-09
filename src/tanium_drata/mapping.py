@@ -92,8 +92,6 @@ def _map_node(
     node: Mapping[str, Any], sensors: SensorNames, gaps: GapLog, enrichment: Enrichment
 ) -> DeviceRecord:
     text = _TextReader(node, gaps).read
-    user = _TextReader(_object(node, "primaryUser"), gaps).read
-    os_info = _TextReader(_object(node, "os"), gaps).read
     readings = _readings_by_sensor(node, gaps)
     return DeviceRecord(
         id=_identifier(node, "id"),
@@ -111,14 +109,8 @@ def _map_node(
         eid_first_seen=text("eidFirstSeen"),
         eid_last_seen=text("eidLastSeen"),
         last_logged_in_user=text("lastLoggedInUser"),
-        primary_user=PrimaryUser(
-            name=user("name", "primaryUser.name"), email=user("email", "primaryUser.email")
-        ),
-        os=OperatingSystem(
-            name=os_info("name", "os.name"),
-            platform=os_info("platform", "os.platform"),
-            generation=os_info("generation", "os.generation"),
-        ),
+        primary_user=_primary_user(node, gaps),
+        os=_operating_system(node, gaps),
         sentinel=Sentinel(windows_defender=_windows_defender(node, gaps)),
         is_encrypted=_flag(node.get("isEncrypted"), "isEncrypted", gaps),
         disk_encryption_status=_reading(
@@ -134,11 +126,27 @@ def _map_node(
         software=_evidence(
             enrichment.software, node, SoftwareEvidence, "installedSoftwareCount", gaps
         ),
-        comply=_evidence(enrichment.comply, node, ComplyEvidence, "complyFailCount", gaps),
+        comply=_evidence(enrichment.comply, node, ComplyEvidence, "complyFindingCount", gaps),
         vulnerabilities=_evidence(
-            enrichment.vulnerabilities, node, VulnEvidence, "vulnCriticalCount", gaps
+            enrichment.vulnerabilities, node, VulnEvidence, "vulnFindingCount", gaps
         ),
-        patch=_patch(readings, sensors, enrichment.modules, gaps),
+        patch=_patch(readings, sensors, gaps),
+    )
+
+
+def _primary_user(node: Mapping[str, Any], gaps: GapLog) -> PrimaryUser:
+    read = _TextReader(_object(node, "primaryUser"), gaps).read
+    return PrimaryUser(
+        name=read("name", "primaryUser.name"), email=read("email", "primaryUser.email")
+    )
+
+
+def _operating_system(node: Mapping[str, Any], gaps: GapLog) -> OperatingSystem:
+    read = _TextReader(_object(node, "os"), gaps).read
+    return OperatingSystem(
+        name=read("name", "os.name"),
+        platform=read("platform", "os.platform"),
+        generation=read("generation", "os.generation"),
     )
 
 
@@ -158,11 +166,7 @@ def _evidence(
     return evidence
 
 
-def _patch(
-    readings: Mapping[str, list[str]], sensors: SensorNames, modules: frozenset[str], gaps: GapLog
-) -> PatchEvidence:
-    if "patch" not in modules:
-        return PatchEvidence()
+def _patch(readings: Mapping[str, list[str]], sensors: SensorNames, gaps: GapLog) -> PatchEvidence:
     count = _reading(readings, sensors.patch_count, "patchApplicablePatchCount", gaps)
     aged = _reading(readings, sensors.patch_aged, "patchHasAgedApplicablePatches", gaps)
     compliance = _reading(readings, sensors.patch_compliance, "patchListCompliance", gaps)

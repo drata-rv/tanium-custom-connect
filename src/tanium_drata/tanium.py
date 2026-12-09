@@ -15,7 +15,6 @@ GATEWAY_PATH = "/plugin/products/gateway/graphql"
 SESSION_HEADER = "session"
 REQUEST_TIMEOUT = (10, 120)
 BODY_PREVIEW_CHARS = 300
-MAX_PAGE_RESTARTS = 3
 
 T = TypeVar("T")
 
@@ -24,6 +23,7 @@ RETRY_POLICY = RetryPolicy(
     retry_statuses=frozenset({408, 500, 502, 503, 504}),
     max_attempts=3,
     fixed_waits={503: 60.0},
+    skip_retry=lambda response: "ResourceExhausted" in response.text,
 )
 
 
@@ -51,19 +51,18 @@ class TaniumClient:
         self, spec: PassSpec, reduce: Callable[[dict[str, Any]], T | None]
     ) -> dict[str, T]:
         size = spec.page_size
-        for restart in range(MAX_PAGE_RESTARTS + 1):
+        while True:
             try:
                 return self._run_pass(spec, size, reduce)
             except ResponseTooLargeError as exc:
-                if size == 1 or restart == MAX_PAGE_RESTARTS:
+                if size == 1:
                     raise TaniumError(
-                        f"{spec.name} pass: {exc}; retried down to page size {size}"
+                        f"{spec.name} pass: {exc}; retried down to page size 1"
                     ) from exc
                 size = max(1, size // 2)
                 logger.warning(
                     "%s pass: response too large, restarting at page size %d", spec.name, size
                 )
-        raise AssertionError("restart loop always returns or raises")
 
     def _run_pass(
         self, spec: PassSpec, size: int, reduce: Callable[[dict[str, Any]], T | None]
@@ -128,8 +127,10 @@ def _decode(response: requests.Response) -> dict[str, Any]:
         )
     if response.status_code != 200:
         preview = response.text[:BODY_PREVIEW_CHARS]
-        hint = " (very large responses can cause this: try a lower TANIUM_PAGE_SIZE)"
         status = response.status_code
+        if "ResourceExhausted" in response.text:
+            raise ResponseTooLargeError(f"Tanium Gateway returned HTTP {status}: {preview}")
+        hint = " (very large responses can cause this: try a lower page size)"
         raise TaniumError(
             f"Tanium Gateway returned HTTP {status}{hint if status == 500 else ''}: {preview}"
         )

@@ -317,6 +317,9 @@
           "count": {
             "type": "number"
           },
+          "evaluated": {
+            "type": "number"
+          },
           "items": {
             "type": "array",
             "items": {
@@ -327,6 +330,7 @@
         "required": [
           "group",
           "count",
+          "evaluated",
           "items"
         ],
         "additionalProperties": true
@@ -373,6 +377,12 @@
         "null"
       ]
     },
+    "complyFindingCount": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
     "complyFailCount": {
       "type": [
         "number",
@@ -408,6 +418,9 @@
           "count": {
             "type": "number"
           },
+          "evaluated": {
+            "type": "number"
+          },
           "items": {
             "type": "array",
             "items": {
@@ -418,7 +431,58 @@
         "required": [
           "group",
           "count",
+          "evaluated",
           "items"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "complyStateCounts": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "count"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "complyCategoryCounts": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "count"
         ],
         "additionalProperties": true
       }
@@ -426,6 +490,12 @@
     "vulnLastScan": {
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "vulnFindingCount": {
+      "type": [
+        "number",
         "null"
       ]
     },
@@ -483,22 +553,61 @@
         "null"
       ]
     },
-    "vulnCriticalCveIds": {
+    "vulnCriticalHighFindings": {
       "type": [
         "array",
         "null"
       ],
       "items": {
-        "type": "string"
+        "type": "object",
+        "properties": {
+          "cveId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": "string"
+          },
+          "firstFound": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cveId",
+          "severity",
+          "firstFound"
+        ],
+        "additionalProperties": true
       }
     },
-    "vulnHighCveIds": {
+    "vulnSeverityCounts": {
       "type": [
         "array",
         "null"
       ],
       "items": {
-        "type": "string"
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value",
+          "count"
+        ],
+        "additionalProperties": true
       }
     },
     "patchApplicablePatchCount": {
@@ -572,11 +681,15 @@
     "softwareGroups",
     "complyStandards",
     "complyLastScan",
+    "complyFindingCount",
     "complyFailCount",
     "complyErrorCount",
     "complyFailedRuleIds",
     "complyRuleGroups",
+    "complyStateCounts",
+    "complyCategoryCounts",
     "vulnLastScan",
+    "vulnFindingCount",
     "vulnCriticalCount",
     "vulnHighCount",
     "vulnMediumCount",
@@ -586,8 +699,8 @@
     "vulnOldestHighFirstFound",
     "vulnOldestMediumFirstFound",
     "vulnOldestLowFirstFound",
-    "vulnCriticalCveIds",
-    "vulnHighCveIds",
+    "vulnCriticalHighFindings",
+    "vulnSeverityCounts",
     "patchApplicablePatchCount",
     "patchHasAgedApplicablePatches",
     "patchListCompliance",

@@ -243,3 +243,9 @@ def test_a_missing_previous_handler_is_restored_as_default(
     monkeypatch.setattr("tanium_drata.cli.run_sync", lambda *args: 0)
     assert main([]) == EXIT_OK
     assert calls[-1] == signal.SIG_DFL
+
+
+def test_the_sample_option_belongs_to_probe_only() -> None:
+    with pytest.raises(SystemExit) as caught:
+        main(["sync", "--sample", "5"])
+    assert caught.value.code == EXIT_USAGE

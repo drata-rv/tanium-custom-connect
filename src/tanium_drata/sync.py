@@ -1,11 +1,12 @@
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, TypeVar
 
 from tanium_drata.config import (
     MODULE_GUARDED_FIELDS,
     OPTIONAL_FIELD_GROUPS,
+    ZERO_IS_EMPTY_FIELDS,
     DrataConfig,
     DrataTarget,
     TaniumConfig,
@@ -19,6 +20,7 @@ from tanium_drata.drata import (
 )
 from tanium_drata.errors import ConnectorError, DrataError, GuardError, SchemaMismatchError
 from tanium_drata.mapping import Enrichment, map_endpoints
+from tanium_drata.models import CountEntry
 from tanium_drata.payload import (
     Payload,
     batches,
@@ -27,8 +29,8 @@ from tanium_drata.payload import (
     to_json,
     validate_payloads,
 )
-from tanium_drata.queries import PassSpec, base_pass, findings_pass, software_pass
-from tanium_drata.reducers import reduce_findings, reduce_software
+from tanium_drata.queries import PassSpec, findings_pass, software_pass
+from tanium_drata.reducers import SEVERITIES, reduce_findings, reduce_software
 from tanium_drata.tanium import TaniumClient
 
 logger = logging.getLogger(__name__)
@@ -40,9 +42,9 @@ MIN_SHRINK_RATIO = 0.90
 
 def collect_payloads(config: TaniumConfig) -> list[Payload]:
     client = TaniumClient(config)
-    base = client.fetch_pass(base_pass(config), lambda node: node)
-    enrichment = _collect_enrichment(client, config, set(base))
-    records = map_endpoints(base.values(), config.sensors, config.skip_fields, enrichment)
+    nodes = client.fetch_endpoint_nodes()
+    enrichment = _collect_enrichment(client, config, {str(node["id"]) for node in nodes})
+    records = map_endpoints(nodes, config.sensors, config.skip_fields, enrichment)
     payloads = [record.to_payload() for record in records]
     _log_record_sizes(payloads)
     return payloads
@@ -72,7 +74,37 @@ def _collect_enrichment(
             vulnerabilities = {
                 i: f.vulnerabilities for i, f in findings.items() if f.vulnerabilities is not None
             }
-    return Enrichment(config.modules, software, comply, vulnerabilities)
+    enrichment = Enrichment(config.modules, software, comply, vulnerabilities)
+    _warn_about_vocabulary(enrichment, config)
+    return enrichment
+
+
+def _warn_about_vocabulary(enrichment: Enrichment, config: TaniumConfig) -> None:
+    states = _seen(c.comply_state_counts for c in (enrichment.comply or {}).values())
+    if states and config.findings.fail_state.strip().casefold() not in {
+        (value or "").strip().casefold() for value in states
+    }:
+        logger.warning(
+            "no finding has state %r (TANIUM_COMPLY_FAIL_STATE); states seen: %s",
+            config.findings.fail_state,
+            sorted(value or "<none>" for value in states),
+        )
+    severities = _seen(v.vuln_severity_counts for v in (enrichment.vulnerabilities or {}).values())
+    unrecognized = sorted(
+        value or "<none>"
+        for value in severities
+        if (value or "").strip().casefold() not in SEVERITIES
+    )
+    if unrecognized:
+        logger.warning(
+            "severities counted as other (vulnOtherCount): %s; the record keeps them in "
+            "vulnSeverityCounts",
+            unrecognized,
+        )
+
+
+def _seen(distributions: Iterable[list[CountEntry] | None]) -> set[str | None]:
+    return {entry["value"] for counts in distributions for entry in counts or []}
 
 
 def _extra_pass(
@@ -111,14 +143,14 @@ def empty_posture_fields(payloads: list[Payload], config: TaniumConfig) -> list[
         field_name
         for field_name in guarded
         if field_name not in config.allow_empty_fields
-        and all(_has_no_data(payload[field_name]) for payload in payloads)
+        and all(_has_no_data(payload[field_name], field_name) for payload in payloads)
     ]
 
 
-def _has_no_data(value: Any) -> bool:
+def _has_no_data(value: Any, field_name: str) -> bool:
     if isinstance(value, dict):
-        return all(_has_no_data(item) for item in value.values())
-    return value is None
+        return all(_has_no_data(item, field_name) for item in value.values())
+    return value is None or (field_name in ZERO_IS_EMPTY_FIELDS and value == 0)
 
 
 def run_dry_run(config: TaniumConfig, schema_path: Path) -> list[list[Payload]]:

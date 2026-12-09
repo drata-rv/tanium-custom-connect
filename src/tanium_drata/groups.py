@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from tanium_drata.errors import ConfigError
+from tanium_drata.models import GroupEntry
 
 Group = tuple[str, tuple[re.Pattern[str], ...]]
 Groups = tuple[Group, ...]
@@ -28,12 +29,24 @@ def parse_groups(raw: Any, variable: str) -> Groups:
     )
 
 
-def matching_groups(groups: Groups, texts: list[str]) -> list[dict[str, Any]]:
-    results = []
+def match_groups(groups: Groups, examined: list[str], flagged: list[str]) -> list[GroupEntry]:
+    entries: list[GroupEntry] = []
     for name, patterns in groups:
-        items = sorted({text for text in texts if any(p.search(text) for p in patterns)})
-        results.append({"group": name, "count": len(items), "items": items})
-    return results
+        flagged_items = sorted({text for text in flagged if _in_group(patterns, text)})
+        evaluated = len({text for text in examined if _in_group(patterns, text)})
+        entries.append(
+            {
+                "group": name,
+                "count": len(flagged_items),
+                "evaluated": evaluated,
+                "items": flagged_items,
+            }
+        )
+    return entries
+
+
+def _in_group(patterns: tuple[re.Pattern[str], ...], text: str) -> bool:
+    return any(pattern.search(text) for pattern in patterns)
 
 
 def _compile_all(name: str, patterns: Any, variable: str) -> tuple[re.Pattern[str], ...]:

@@ -5,8 +5,16 @@ from dataclasses import replace
 from typing import Any
 
 from tanium_drata.config import TaniumConfig
-from tanium_drata.errors import TaniumError
-from tanium_drata.queries import PassSpec, base_pass, findings_pass, software_pass
+from tanium_drata.errors import ConnectorError, MappingError, TaniumError
+from tanium_drata.queries import (
+    PassSpec,
+    build_query,
+    endpoints_query,
+    findings_pass,
+    readings_selection,
+    software_pass,
+)
+from tanium_drata.reducers import parse_timestamp
 from tanium_drata.tanium import TaniumClient
 
 DEFAULT_SAMPLE = 25
@@ -34,29 +42,30 @@ def run_probe(client: TaniumClient, config: TaniumConfig, sample: int) -> dict[s
 def _guarded(probe: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     try:
         return probe()
-    except TaniumError as exc:
+    except ConnectorError as exc:
         return {"error": str(exc)}
 
 
 def _probe_base(client: TaniumClient, config: TaniumConfig, sample: int) -> dict[str, Any]:
-    nodes = client.sample_page(base_pass(config), sample)
-    sensors = [
-        name
-        for name in (
-            config.sensors.patch_count,
-            config.sensors.patch_aged,
-            config.sensors.patch_compliance,
-        )
-        if name
-    ]
+    spec = PassSpec("identity", build_query([], config.skip_fields), sample)
+    nodes = client.sample_page(spec, sample)
     return {
         "endpoints": len(nodes),
         "bytesPerEndpoint": _sizes(nodes),
-        "patchSensors": {name: _sensor_output(nodes, name) for name in sensors},
+        "sensors": {
+            name: _probe_sensor(client, name, sample) for name in config.sensors.configured()
+        },
     }
 
 
-def _sensor_output(nodes: list[dict[str, Any]], sensor: str) -> dict[str, Any]:
+def _probe_sensor(client: TaniumClient, sensor: str, sample: int) -> dict[str, Any]:
+    return _guarded(lambda: _sensor_output(client, sensor, sample))
+
+
+def _sensor_output(client: TaniumClient, sensor: str, sample: int) -> dict[str, Any]:
+    selection = f"id\n        {readings_selection([sensor])}"
+    spec = PassSpec("sensor", endpoints_query("endpointSensor", selection), sample, (sensor,))
+    nodes = client.sample_page(spec, sample)
     columns = [
         column
         for node in nodes
@@ -78,7 +87,7 @@ def _probe_software(client: TaniumClient, config: TaniumConfig, sample: int) -> 
         "applicationsPerEndpoint": _spread(
             [len(node.get("installedApplications") or []) for node in nodes]
         ),
-        "applicationFields": _distinct(key for row in rows for key in row),
+        "fieldTypes": _types(rows),
         "bytesPerEndpoint": _sizes(nodes),
     }
 
@@ -94,23 +103,23 @@ def _probe_findings(client: TaniumClient, config: TaniumConfig, sample: int) -> 
         "bytesPerEndpoint": _sizes(nodes),
         "complianceFindings": {
             "perEndpoint": _spread([len(_rows(node, "complianceFindings")) for node in nodes]),
-            "fields": _distinct(key for row in compliance for key in row),
+            "fieldTypes": _types(compliance),
             "values": {
                 key: _distinct(_value(row, f[key]) for row in compliance)
                 for key in ("state", "category", "standard", "standardVersion", "profile")
                 if f[key]
             },
-            "sampleDates": _distinct(_value(row, f["complianceScanDate"]) for row in compliance),
+            "scanDates": _dates(_value(row, f["complianceScanDate"]) for row in compliance),
             "distinctRuleIds": len(
                 _distinct((_value(row, f["ruleId"]) for row in compliance), 10**9)
             ),
         },
         "cveFindings": {
             "perEndpoint": _spread([len(_rows(node, "cveFindings")) for node in nodes]),
-            "fields": _distinct(key for row in cves for key in row),
+            "fieldTypes": _types(cves),
             "values": {"severity": _distinct(_value(row, f["severity"]) for row in cves)},
-            "sampleScanDates": _distinct(_value(row, f["cveScanDate"]) for row in cves),
-            "sampleFirstFoundDates": _distinct(_value(row, f["cveFirstFound"]) for row in cves),
+            "scanDates": _dates(_value(row, f["cveScanDate"]) for row in cves),
+            "firstFoundDates": _dates(_value(row, f["cveFirstFound"]) for row in cves),
         },
         "filterOnState": _filter_check(client, config, spec, sample),
     }
@@ -130,15 +139,17 @@ def _filter_check(
 ) -> dict[str, Any]:
     state = config.findings.fields["state"]
     wanted = config.findings.fail_state
-    selector = f'complianceFindings(filter: {{path: "{state}", value: "{wanted}"}}) {{'
+    selector = (
+        f"complianceFindings(filter: {{path: {json.dumps(state)}, value: {json.dumps(wanted)}}}) {{"
+    )
     query = spec.query.replace("complianceFindings {", selector)
     try:
         nodes = client.sample_page(replace(spec, query=query), sample)
-    except TaniumError as exc:
+    except ConnectorError as exc:
         return {"works": False, "error": str(exc)}
     rows = [row for node in nodes for row in _rows(node, "complianceFindings")]
-    matches = all(str(_value(row, state)).casefold() == wanted.casefold() for row in rows)
-    return {"works": True, "everyRowMatches": matches, "rows": len(rows)}
+    every = all(str(_value(row, state)).casefold() == wanted.casefold() for row in rows)
+    return {"works": True, "everyRowMatches": every if rows else None, "rows": len(rows)}
 
 
 def _introspect(client: TaniumClient) -> dict[str, Any]:
@@ -146,14 +157,14 @@ def _introspect(client: TaniumClient) -> dict[str, Any]:
         endpoint = _type_fields(client, "Endpoint")
         if not endpoint:
             return {"unavailable": "Endpoint type not found by introspection"}
-        found: dict[str, Any] = {"Endpoint": sorted(endpoint)}
+        found: dict[str, Any] = {"Endpoint": endpoint}
         compliance = endpoint.get("compliance")
         for type_name in (compliance, endpoint.get("installedApplications")):
             if type_name:
-                found[type_name] = sorted(_type_fields(client, type_name))
+                found[type_name] = _type_fields(client, type_name)
         for type_name in _child_types(client, compliance):
-            found[type_name] = sorted(_type_fields(client, type_name))
-    except TaniumError as exc:
+            found[type_name] = _type_fields(client, type_name)
+    except ConnectorError as exc:
         return {"unavailable": str(exc)}
     return found
 
@@ -181,6 +192,31 @@ def _base_type(type_node: Any) -> str | None:
             return str(type_node["name"])
         type_node = type_node.get("ofType")
     return None
+
+
+def _types(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
+    seen: dict[str, set[str]] = {}
+    for row in rows:
+        for key, value in row.items():
+            seen.setdefault(key, set()).add(type(value).__name__)
+    return {key: sorted(names) for key, names in sorted(seen.items())}
+
+
+def _dates(values: Iterable[Any]) -> dict[str, Any]:
+    texts = [str(value) for value in values if value is not None]
+    parsed: list[tuple[Any, str]] = []
+    unparsed: set[str] = set()
+    for text in texts:
+        try:
+            parsed.append((parse_timestamp(text, "probe"), text))
+        except MappingError:
+            unparsed.add(text)
+    return {
+        "count": len(texts),
+        "oldest": min(parsed)[1] if parsed else None,
+        "newest": max(parsed)[1] if parsed else None,
+        "unparsed": sorted(unparsed)[:5],
+    }
 
 
 def _distinct(values: Iterable[Any], limit: int = MAX_DISTINCT) -> list[str]:

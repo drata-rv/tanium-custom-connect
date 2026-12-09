@@ -267,7 +267,7 @@ def test_dropped_duplicates_are_logged(
 def test_persistent_http_500_suggests_a_lower_page_size(config: TaniumConfig) -> None:
     for _ in range(3):
         responses.post(URL, status=500, body="boom")
-    with pytest.raises(TaniumError, match="lower TANIUM_PAGE_SIZE"):
+    with pytest.raises(TaniumError, match="lower page size"):
         TaniumClient(config).fetch_endpoint_nodes()
 
 
@@ -404,3 +404,41 @@ def test_unknown_field_hint_is_specific_to_the_pass(
     responses.post(URL, json=body)
     with pytest.raises(TaniumError, match="TANIUM_FINDING_FIELDS"):
         TaniumClient(config).fetch_pass(findings_pass(config), lambda node: node)
+
+
+@responses.activate
+def test_resource_exhausted_inside_a_non_200_body_is_not_retried_and_halves_the_page(
+    big_config: TaniumConfig, load_fixture: Callable[[str], Any], waits: list[float]
+) -> None:
+    body = json.dumps(load_fixture("tanium_error_resource_exhausted.json"))
+    responses.post(URL, status=500, body=body)
+    responses.post(URL, json=load_fixture("tanium_endpoints_page2_last.json"))
+    nodes = TaniumClient(big_config).fetch_endpoint_nodes()
+    assert len(nodes) == 1
+    assert [call["variables"]["first"] for call in sent_bodies()] == [8, 4]
+    assert waits == []
+
+
+@responses.activate
+def test_the_page_size_keeps_halving_until_one_endpoint_fits(
+    env: dict[str, str], load_fixture: Callable[[str], Any]
+) -> None:
+    env["TANIUM_PAGE_SIZE"] = "25"
+    config = load_tanium_config(env)
+    too_large = load_fixture("tanium_error_resource_exhausted.json")
+    for _ in range(4):
+        responses.post(URL, json=too_large)
+    responses.post(URL, json=load_fixture("tanium_endpoints_page2_last.json"))
+    TaniumClient(config).fetch_endpoint_nodes()
+    assert [call["variables"]["first"] for call in sent_bodies()] == [25, 12, 6, 3, 1]
+
+
+@responses.activate
+def test_giving_up_at_page_size_one_says_so(
+    env: dict[str, str], load_fixture: Callable[[str], Any]
+) -> None:
+    env["TANIUM_PAGE_SIZE"] = "25"
+    responses.post(URL, json=load_fixture("tanium_error_resource_exhausted.json"))
+    with pytest.raises(TaniumError, match="retried down to page size 1"):
+        TaniumClient(load_tanium_config(env)).fetch_endpoint_nodes()
+    assert [call["variables"]["first"] for call in sent_bodies()] == [25, 12, 6, 3, 1]

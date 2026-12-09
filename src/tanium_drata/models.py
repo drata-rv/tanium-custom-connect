@@ -1,5 +1,5 @@
-from dataclasses import asdict, dataclass, field
-from typing import Any
+from dataclasses import dataclass, field, fields, is_dataclass
+from typing import Any, TypedDict
 
 
 @dataclass(frozen=True)
@@ -32,46 +32,59 @@ class Sentinel:
     windows_defender: WindowsDefender
 
 
-@dataclass(frozen=True)
-class Application:
+class ApplicationEntry(TypedDict):
     name: str
     version: str | None
 
 
-@dataclass(frozen=True)
-class GroupMatch:
+class GroupEntry(TypedDict):
     group: str
     count: int
+    evaluated: int
     items: list[str]
 
 
-@dataclass(frozen=True)
-class ComplyStandard:
+class StandardEntry(TypedDict):
     standard: str | None
-    standard_version: str | None
+    standardVersion: str | None
     profile: str | None
+
+
+class CountEntry(TypedDict):
+    value: str | None
+    count: int
+
+
+class SeriousFindingEntry(TypedDict):
+    cveId: str | None
+    severity: str
+    firstFound: str | None
 
 
 @dataclass(frozen=True)
 class SoftwareEvidence:
-    installed_software: list[Application] | None = None
+    installed_software: list[ApplicationEntry] | None = None
     installed_software_count: int | None = None
-    software_groups: list[GroupMatch] | None = None
+    software_groups: list[GroupEntry] | None = None
 
 
 @dataclass(frozen=True)
 class ComplyEvidence:
-    comply_standards: list[ComplyStandard] | None = None
+    comply_standards: list[StandardEntry] | None = None
     comply_last_scan: str | None = None
+    comply_finding_count: int | None = None
     comply_fail_count: int | None = None
     comply_error_count: int | None = None
     comply_failed_rule_ids: list[str] | None = None
-    comply_rule_groups: list[GroupMatch] | None = None
+    comply_rule_groups: list[GroupEntry] | None = None
+    comply_state_counts: list[CountEntry] | None = None
+    comply_category_counts: list[CountEntry] | None = None
 
 
 @dataclass(frozen=True)
 class VulnEvidence:
     vuln_last_scan: str | None = None
+    vuln_finding_count: int | None = None
     vuln_critical_count: int | None = None
     vuln_high_count: int | None = None
     vuln_medium_count: int | None = None
@@ -81,8 +94,8 @@ class VulnEvidence:
     vuln_oldest_high_first_found: str | None = None
     vuln_oldest_medium_first_found: str | None = None
     vuln_oldest_low_first_found: str | None = None
-    vuln_critical_cve_ids: list[str] | None = None
-    vuln_high_cve_ids: list[str] | None = None
+    vuln_critical_high_findings: list[SeriousFindingEntry] | None = None
+    vuln_severity_counts: list[CountEntry] | None = None
 
 
 @dataclass(frozen=True)
@@ -127,21 +140,22 @@ class DeviceRecord:
     patch: PatchEvidence = field(default_factory=PatchEvidence)
 
     def to_payload(self) -> dict[str, Any]:
-        data = asdict(self)
+        data = _attributes(self)
         for group in EVIDENCE_GROUPS:
-            data.update(data.pop(group))
-        payload: dict[str, Any] = _camel_keys(data)
-        return payload
+            data.update(_attributes(data.pop(group)))
+        return {_camel(name): _plain(value) for name, value in data.items()}
 
 
 EVIDENCE_GROUPS = ("software", "comply", "vulnerabilities", "patch")
 
 
-def _camel_keys(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {_camel(key): _camel_keys(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_camel_keys(item) for item in value]
+def _attributes(instance: Any) -> dict[str, Any]:
+    return {item.name: getattr(instance, item.name) for item in fields(instance)}
+
+
+def _plain(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        return {_camel(name): _plain(item) for name, item in _attributes(value).items()}
     return value
 
 

@@ -69,17 +69,20 @@ query {operation}($first: Int, $after: Cursor) {{
 """
 
 
+def readings_selection(sensor_names: list[str]) -> str:
+    if not sensor_names:
+        return ""
+    selectors = ", ".join("{name: " + json.dumps(name) + "}" for name in sensor_names)
+    return (
+        "sensorReadings(sensors: [" + selectors + "]) { columns { name values sensor { name } } }"
+    )
+
+
 def build_query(sensor_names: list[str], skip_fields: frozenset[str] = frozenset()) -> str:
     optional = "\n        ".join(
         selection for name, selection in OPTIONAL_FIELDS.items() if name not in skip_fields
     )
-    readings = ""
-    if sensor_names:
-        selectors = ", ".join("{name: " + json.dumps(name) + "}" for name in sensor_names)
-        readings = (
-            "sensorReadings(sensors: [" + selectors + "]) "
-            "{ columns { name values sensor { name } } }"
-        )
+    readings = readings_selection(sensor_names)
     return endpoints_query(
         "endpointInventory", f"{BASE_FIELDS}\n        {optional}\n        {readings}"
     )
@@ -93,9 +96,15 @@ def findings_query(modules: frozenset[str], fields: Mapping[str, str | None]) ->
     parts = []
     if "comply" in modules:
         parts.append(_selection("complianceFindings", COMPLIANCE_KEYS, fields))
+        parts += _endpoint_fields("endpointComplianceScan", fields)
     if "vulnerabilities" in modules:
         parts.append(_selection("cveFindings", VULNERABILITY_KEYS, fields))
+        parts += _endpoint_fields("endpointVulnerabilityScan", fields)
     return endpoints_query("endpointFindings", "id\n        compliance { " + " ".join(parts) + " }")
+
+
+def _endpoint_fields(key: str, fields: Mapping[str, str | None]) -> list[str]:
+    return [name] if (name := fields[key]) else []
 
 
 def _selection(name: str, keys: tuple[str, ...], fields: Mapping[str, str | None]) -> str:

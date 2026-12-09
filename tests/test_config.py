@@ -307,3 +307,13 @@ def test_required_finding_fields_cannot_be_omitted(env: dict[str, str], name: st
     env["TANIUM_FINDING_FIELDS"] = f'{{"{name}": null}}'
     with pytest.raises(ConfigError, match="cannot omit"):
         load_tanium_config(env)
+
+
+def test_endpoint_level_scan_fields_are_off_by_default_and_can_be_named(
+    env: dict[str, str],
+) -> None:
+    fields = load_tanium_config(env).findings.fields
+    assert fields["endpointComplianceScan"] is None
+    assert fields["endpointVulnerabilityScan"] is None
+    env["TANIUM_FINDING_FIELDS"] = '{"endpointVulnerabilityScan": "lastVulnScan"}'
+    assert load_tanium_config(env).findings.fields["endpointVulnerabilityScan"] == "lastVulnScan"

@@ -70,3 +70,18 @@ def test_base_pass_lists_the_configured_sensors_for_error_hints(env: dict[str, s
 )
 def test_every_generated_query_is_valid_graphql_syntax(query: str) -> None:
     parse(query)
+
+
+def test_endpoint_level_scan_fields_are_selected_beside_the_findings_when_named() -> None:
+    fields = {**FINDING_FIELD_DEFAULTS, "endpointComplianceScan": "lastComplyScan"}
+    both = findings_query(ALL_FINDING_MODULES, fields)
+    assert "lastComplyScan" in both
+    assert "cveFindings" in both
+    only_vulns = findings_query(frozenset({"vulnerabilities"}), fields)
+    assert "lastComplyScan" not in only_vulns
+
+
+def test_endpoint_level_scan_fields_are_absent_by_default() -> None:
+    query = findings_query(ALL_FINDING_MODULES, FINDING_FIELD_DEFAULTS)
+    assert "compliance { complianceFindings {" in query
+    assert query.count("{") == query.count("}")

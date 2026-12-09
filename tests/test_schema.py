@@ -174,6 +174,10 @@ def test_array_item_objects_also_set_both_flags_explicitly(schema: dict[str, Any
         "softwareGroups",
         "complyStandards",
         "complyRuleGroups",
+        "complyStateCounts",
+        "complyCategoryCounts",
+        "vulnCriticalHighFindings",
+        "vulnSeverityCounts",
     }
     for name, item in items:
         assert item["additionalProperties"] is True, name

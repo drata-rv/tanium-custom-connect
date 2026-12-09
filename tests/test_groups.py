@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from tanium_drata.errors import ConfigError
-from tanium_drata.groups import load_groups, matching_groups, parse_groups
+from tanium_drata.groups import load_groups, match_groups, parse_groups
 
 
 def write(tmp_path: Path, content: Any) -> str:
@@ -26,25 +26,38 @@ def test_groups_load_sorted_by_name(tmp_path: Path) -> None:
     assert [name for name, _ in groups] == ["alpha", "zeta"]
 
 
-def test_patterns_are_case_insensitive_searches(tmp_path: Path) -> None:
+def test_patterns_are_case_insensitive_searches() -> None:
     groups = parse_groups({"bad": ["^torrent", "p2p"]}, "VAR")
-    result = matching_groups(groups, ["TorrentClient 1.0", "My P2P tool", "Office"])
-    assert result == [{"group": "bad", "count": 2, "items": ["My P2P tool", "TorrentClient 1.0"]}]
-
-
-def test_groups_without_matches_report_zero() -> None:
-    groups = parse_groups({"bad": ["zzz"], "other": ["office"]}, "VAR")
-    assert matching_groups(groups, ["Office 365"]) == [
-        {"group": "bad", "count": 0, "items": []},
-        {"group": "other", "count": 1, "items": ["Office 365"]},
+    texts = ["TorrentClient 1.0", "My P2P tool", "Office"]
+    assert match_groups(groups, texts, texts) == [
+        {"group": "bad", "count": 2, "evaluated": 2, "items": ["My P2P tool", "TorrentClient 1.0"]}
     ]
 
 
-def test_matching_returns_each_text_once_in_stable_order() -> None:
+def test_evaluated_counts_examined_items_in_the_group_even_when_not_flagged() -> None:
+    groups = parse_groups({"accounts": ["guest", "default"]}, "VAR")
+    result = match_groups(groups, examined=["guest_x", "default_y", "other"], flagged=["guest_x"])
+    assert result == [{"group": "accounts", "count": 1, "evaluated": 2, "items": ["guest_x"]}]
+
+
+def test_a_group_nothing_was_examined_for_reports_zero_evaluated() -> None:
+    groups = parse_groups({"accounts": ["guest"]}, "VAR")
+    result = match_groups(groups, examined=["other"], flagged=[])
+    assert result == [{"group": "accounts", "count": 0, "evaluated": 0, "items": []}]
+
+
+def test_flagged_items_outside_the_group_are_ignored() -> None:
+    groups = parse_groups({"accounts": ["guest"]}, "VAR")
+    result = match_groups(groups, examined=["guest_x", "other"], flagged=["other"])
+    assert result[0]["count"] == 0
+    assert result[0]["evaluated"] == 1
+
+
+def test_matches_are_unique_and_sorted() -> None:
     groups = parse_groups({"g": ["a", "b"]}, "VAR")
-    result = matching_groups(groups, ["ab", "ab", "b", "a"])
+    result = match_groups(groups, ["ab", "ab", "b", "a"], ["ab", "ab", "b", "a"])
     assert result[0]["items"] == ["a", "ab", "b"]
-    assert result[0]["count"] == 3
+    assert (result[0]["count"], result[0]["evaluated"]) == (3, 3)
 
 
 @pytest.mark.parametrize(

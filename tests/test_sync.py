@@ -750,3 +750,105 @@ def test_a_rejected_findings_record_still_cancels_the_session(
         sync(cis_configs(env, schema, tmp_path))
     assert drata.action_names == ["cancel"]
     assert drata.completed is None
+
+
+def test_an_unrecognized_fail_state_is_reported_with_the_states_actually_seen(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    configs = cis_configs(env, schema, tmp_path, "comply", TANIUM_COMPLY_FAIL_STATE="Failed")
+    with caplog.at_level(logging.WARNING):
+        sync(configs)
+    assert "no finding has state 'Failed'" in caplog.text
+    assert "['fail', 'pass']" in caplog.text
+
+
+def test_a_matching_fail_state_is_not_reported(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    serve_gateway(mock_http, load_fixture)
+    with caplog.at_level(logging.WARNING):
+        sync(cis_configs(env, schema, tmp_path, "comply"))
+    assert "no finding has state" not in caplog.text
+
+
+def test_unrecognized_severities_are_reported_by_name(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def load(name: str) -> Any:
+        page = load_fixture(name)
+        if name == "tanium_findings_page.json":
+            for edge in page["data"]["endpoints"]["edges"]:
+                for row in (edge["node"]["compliance"] or {}).get("cveFindings", []):
+                    row["severity"] = "Important"
+        return page
+
+    serve_gateway(mock_http, load)
+    with caplog.at_level(logging.WARNING):
+        sync(cis_configs(env, schema, tmp_path, "vulnerabilities"))
+    assert "severities counted as other" in caplog.text
+    assert "Important" in caplog.text
+
+
+def test_zero_applications_everywhere_is_refused_as_no_data(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    def empty(page: dict[str, Any]) -> dict[str, Any]:
+        for edge in page["data"]["endpoints"]["edges"]:
+            edge["node"]["installedApplications"] = []
+        return page
+
+    def load(name: str) -> Any:
+        page = load_fixture(name)
+        return empty(page) if name.startswith("tanium_software") else page
+
+    serve_gateway(mock_http, load)
+    with pytest.raises(GuardError, match="installedSoftwareCount"):
+        sync(cis_configs(env, schema, tmp_path, "software"))
+    assert drata.actions == []
+
+
+def test_a_fleet_with_no_vulnerabilities_and_no_scan_dates_still_syncs(
+    env: dict[str, str],
+    schema: dict[str, Any],
+    tmp_path: Path,
+    drata: FakeDrata,
+    mock_http: responses.RequestsMock,
+    load_fixture: Callable[[str], Any],
+) -> None:
+    def clean(name: str) -> Any:
+        page = load_fixture(name)
+        if name == "tanium_findings_page.json":
+            for edge in page["data"]["endpoints"]["edges"]:
+                container = edge["node"]["compliance"]
+                if container:
+                    container["cveFindings"] = []
+        return page
+
+    serve_gateway(mock_http, clean)
+    assert sync(cis_configs(env, schema, tmp_path, "vulnerabilities")) == len(ENDPOINT_IDS)
+    assert uploaded(drata)["100001"]["vulnFindingCount"] == 0
+    assert uploaded(drata)["100001"]["vulnLastScan"] is None

@@ -34,7 +34,7 @@ PATCH_SENSOR_VARIABLES = (
 )
 
 # Logical name to Tanium GraphQL field name. Not confirmed on a live tenant; run the probe command.
-FINDING_FIELD_DEFAULTS: Mapping[str, str] = {
+FINDING_FIELD_DEFAULTS: Mapping[str, str | None] = {
     "standard": "standard",
     "standardVersion": "standardVersion",
     "profile": "profile",
@@ -46,6 +46,8 @@ FINDING_FIELD_DEFAULTS: Mapping[str, str] = {
     "severity": "severity",
     "cveScanDate": "lastScanDate",
     "cveFirstFound": "absoluteFirstFoundDate",
+    "endpointComplianceScan": None,
+    "endpointVulnerabilityScan": None,
 }
 REQUIRED_FINDING_FIELDS = frozenset({"state", "ruleId", "severity"})
 DEFAULT_FAIL_STATE = "fail"
@@ -68,10 +70,12 @@ PATCH_SENSOR_FIELDS = SENSOR_FIELD_NAMES[-3:]
 OPTIONAL_FIELD_GROUPS = frozenset({"isEncrypted", "primaryUser", "sentinel"})
 MODULE_GUARDED_FIELDS: Mapping[str, tuple[str, ...]] = {
     "software": ("installedSoftwareCount",),
-    "comply": ("complyFailCount", "complyLastScan"),
-    "vulnerabilities": ("vulnCriticalCount", "vulnLastScan"),
+    "comply": ("complyFindingCount", "complyLastScan"),
+    "vulnerabilities": ("vulnFindingCount",),
     "patch": ("patchApplicableCount", "patchHasAged"),
 }
+# An endpoint with no applications at all is not believable, so zero counts as no data there.
+ZERO_IS_EMPTY_FIELDS = frozenset({"installedSoftwareCount"})
 
 
 @dataclass(frozen=True)

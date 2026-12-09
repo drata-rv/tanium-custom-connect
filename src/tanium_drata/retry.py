@@ -25,6 +25,7 @@ class RetryPolicy:
     retry_statuses: frozenset[int]
     max_attempts: int
     fixed_waits: Mapping[int, float] = field(default_factory=dict)
+    skip_retry: Callable[[requests.Response], bool] | None = None
 
 
 def send_with_retry(
@@ -40,10 +41,16 @@ def send_with_retry(
                 raise TransportError(f"{label}: {cause} after {attempt} tries") from exc
             _wait(attempt, None, label, cause, policy)
             continue
-        if response.status_code not in policy.retry_statuses or attempt == policy.max_attempts:
+        if _final(response, policy, attempt):
             return response
         _wait(attempt, response.status_code, label, f"HTTP {response.status_code}", policy)
     raise AssertionError("max_attempts must be at least 1")
+
+
+def _final(response: requests.Response, policy: RetryPolicy, attempt: int) -> bool:
+    if response.status_code not in policy.retry_statuses or attempt == policy.max_attempts:
+        return True
+    return policy.skip_retry is not None and policy.skip_retry(response)
 
 
 def _wait(attempt: int, status: int | None, label: str, cause: str, policy: RetryPolicy) -> None:

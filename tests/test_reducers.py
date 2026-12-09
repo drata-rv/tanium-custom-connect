@@ -5,7 +5,6 @@ import pytest
 from tanium_drata.config import FindingConfig, load_tanium_config
 from tanium_drata.errors import MappingError
 from tanium_drata.groups import parse_groups
-from tanium_drata.models import Application, ComplyStandard, GroupMatch
 from tanium_drata.reducers import (
     earliest,
     latest,
@@ -53,16 +52,17 @@ def run(
     cves: Any = None,
     modules: frozenset[str] = ALL,
     rule_groups: Any = None,
+    **container: Any,
 ) -> Any:
-    node = {"id": "1", "compliance": {"complianceFindings": complying, "cveFindings": cves}}
-    return reduce_findings(node, config, modules, rule_groups)
+    compliance = {"complianceFindings": complying, "cveFindings": cves, **container}
+    return reduce_findings({"id": "1", "compliance": compliance}, config, modules, rule_groups)
 
 
-# ----------------------------------------------------------------------------- software
 def software(items: Any, groups: Any = None) -> Any:
     return reduce_software({"id": "1", "installedApplications": items}, groups)
 
 
+# ----------------------------------------------------------------------------- software
 def test_no_application_data_means_no_evidence() -> None:
     assert reduce_software({"id": "1"}, None) is None
     assert software(None) is None
@@ -78,10 +78,10 @@ def test_applications_are_sorted_and_counted_with_duplicates_kept() -> None:
         ]
     )
     assert result.installed_software == [
-        Application("Alpha", None),
-        Application("Alpha", "1"),
-        Application("Alpha", "1"),
-        Application("Zed", "2"),
+        {"name": "Alpha", "version": None},
+        {"name": "Alpha", "version": "1"},
+        {"name": "Alpha", "version": "1"},
+        {"name": "Zed", "version": "2"},
     ]
     assert result.installed_software_count == 4
     assert result.software_groups is None
@@ -94,7 +94,7 @@ def test_empty_application_list_is_evidence_not_a_gap() -> None:
 
 def test_unavailable_version_markers_become_none() -> None:
     result = software([{"name": "App", "version": "[no results]"}])
-    assert result.installed_software == [Application("App", None)]
+    assert result.installed_software == [{"name": "App", "version": None}]
 
 
 @pytest.mark.parametrize(
@@ -121,8 +121,8 @@ def test_software_groups_match_the_displayed_text() -> None:
         groups,
     )
     assert result.software_groups == [
-        GroupMatch("bad", 2, ["App 1.0", "TorrentThing 9"]),
-        GroupMatch("none", 0, []),
+        {"group": "bad", "count": 2, "evaluated": 2, "items": ["App 1.0", "TorrentThing 9"]},
+        {"group": "none", "count": 0, "evaluated": 0, "items": []},
     ]
 
 
@@ -166,20 +166,44 @@ def test_non_text_cells_fail_loudly(findings_config: FindingConfig) -> None:
 
 
 # ----------------------------------------------------------------------------- comply
-def test_comply_counts_failures_and_errors_case_insensitively(
+def test_comply_counts_failures_and_errors_case_and_space_insensitively(
     findings_config: FindingConfig,
 ) -> None:
     rows = [
         finding(ruleId="a", state="FAIL"),
-        finding(ruleId="b", state="fail", category="error"),
+        finding(ruleId="b", state=" fail ", category="error"),
         finding(ruleId="b", state="Fail"),
-        finding(ruleId="c", state="pass", category="Error"),
+        finding(ruleId="c", state="pass", category="Error "),
         finding(ruleId="d", state=None, category=None),
     ]
     result = run(findings_config, complying=rows).comply
+    assert result.comply_finding_count == 5
     assert result.comply_fail_count == 3
     assert result.comply_error_count == 2
     assert result.comply_failed_rule_ids == ["a", "b"]
+
+
+def test_state_and_category_distributions_make_the_vocabulary_visible(
+    findings_config: FindingConfig,
+) -> None:
+    rows = [
+        finding(state="Failed", category="Account"),
+        finding(state="Failed", category="Account"),
+        finding(state="Passed", category=None),
+        finding(state=None, category="Logging"),
+    ]
+    result = run(findings_config, complying=rows).comply
+    assert result.comply_fail_count == 0
+    assert result.comply_state_counts == [
+        {"value": None, "count": 1},
+        {"value": "Failed", "count": 2},
+        {"value": "Passed", "count": 1},
+    ]
+    assert result.comply_category_counts == [
+        {"value": None, "count": 1},
+        {"value": "Account", "count": 2},
+        {"value": "Logging", "count": 1},
+    ]
 
 
 def test_comply_standards_are_distinct_sorted_and_skip_empty(
@@ -194,9 +218,9 @@ def test_comply_standards_are_distinct_sorted_and_skip_empty(
     ]
     result = run(findings_config, complying=rows).comply
     assert result.comply_standards == [
-        ComplyStandard("CIS", "1.0", "L1"),
-        ComplyStandard("CIS", "2.0", "L2"),
-        ComplyStandard("STIG", None, None),
+        {"standard": "CIS", "standardVersion": "1.0", "profile": "L1"},
+        {"standard": "CIS", "standardVersion": "2.0", "profile": "L2"},
+        {"standard": "STIG", "standardVersion": None, "profile": None},
     ]
 
 
@@ -214,19 +238,36 @@ def test_comply_last_scan_is_the_newest_date_in_its_original_text(
     )
 
 
-def test_empty_comply_findings_are_evidence_with_zero_counts(
+def test_no_comply_findings_at_all_means_no_evidence_not_zero_failures(
     findings_config: FindingConfig,
 ) -> None:
-    result = run(findings_config, complying=[]).comply
-    assert result.comply_fail_count == 0
-    assert result.comply_error_count == 0
-    assert result.comply_failed_rule_ids == []
-    assert result.comply_standards == []
-    assert result.comply_last_scan is None
+    assert run(findings_config, complying=[]).comply is None
 
 
-def test_rule_groups_match_failed_rule_ids_only(findings_config: FindingConfig) -> None:
-    groups = parse_groups({"accounts": ["guest", "default"], "logging": ["audit"]}, "V")
+def test_an_endpoint_level_scan_date_turns_empty_findings_into_evidence(
+    env: dict[str, str],
+) -> None:
+    env["TANIUM_FINDING_FIELDS"] = '{"endpointComplianceScan": "lastComplyScan"}'
+    config = load_tanium_config(env).findings
+    result = run(config, complying=[], lastComplyScan="2026-12-08T00:00:00Z").comply
+    assert result.comply_last_scan == "2026-12-08T00:00:00Z"
+    assert (result.comply_finding_count, result.comply_fail_count) == (0, 0)
+
+
+def test_the_endpoint_level_scan_date_competes_with_the_row_dates(env: dict[str, str]) -> None:
+    env["TANIUM_FINDING_FIELDS"] = '{"endpointComplianceScan": "lastComplyScan"}'
+    config = load_tanium_config(env).findings
+    rows = [finding(lastScanDate="2026-12-10T00:00:00Z")]
+    result = run(config, complying=rows, lastComplyScan="2026-12-08T00:00:00Z").comply
+    assert result.comply_last_scan == "2026-12-10T00:00:00Z"
+
+
+def test_rule_groups_report_failures_and_how_many_rules_were_evaluated(
+    findings_config: FindingConfig,
+) -> None:
+    groups = parse_groups(
+        {"accounts": ["guest", "default"], "logging": ["audit"], "missing": ["zzz"]}, "V"
+    )
     rows = [
         finding(ruleId="xccdf_guest_disabled", state="fail"),
         finding(ruleId="xccdf_default_account", state="fail"),
@@ -234,8 +275,14 @@ def test_rule_groups_match_failed_rule_ids_only(findings_config: FindingConfig) 
     ]
     result = run(findings_config, complying=rows, rule_groups=groups).comply
     assert result.comply_rule_groups == [
-        GroupMatch("accounts", 2, ["xccdf_default_account", "xccdf_guest_disabled"]),
-        GroupMatch("logging", 0, []),
+        {
+            "group": "accounts",
+            "count": 2,
+            "evaluated": 2,
+            "items": ["xccdf_default_account", "xccdf_guest_disabled"],
+        },
+        {"group": "logging", "count": 0, "evaluated": 1, "items": []},
+        {"group": "missing", "count": 0, "evaluated": 0, "items": []},
     ]
 
 
@@ -254,12 +301,12 @@ def test_configured_vocabulary_and_field_names_are_used(env: dict[str, str]) -> 
 
 
 # ----------------------------------------------------------------------------- vulnerabilities
-def test_vulnerabilities_are_bucketed_by_severity_case_insensitively(
+def test_vulnerabilities_are_bucketed_by_severity_case_and_space_insensitively(
     findings_config: FindingConfig,
 ) -> None:
     rows = [
         cve(severity="CRITICAL"),
-        cve(severity="critical"),
+        cve(severity="critical "),
         cve(severity="High"),
         cve(severity="Medium"),
         cve(severity="low"),
@@ -267,8 +314,19 @@ def test_vulnerabilities_are_bucketed_by_severity_case_insensitively(
         cve(severity=None),
     ]
     result = run(findings_config, cves=rows).vulnerabilities
+    assert result.vuln_finding_count == 7
     assert (result.vuln_critical_count, result.vuln_high_count) == (2, 1)
     assert (result.vuln_medium_count, result.vuln_low_count, result.vuln_other_count) == (1, 1, 2)
+
+
+def test_severity_distribution_keeps_every_raw_value(findings_config: FindingConfig) -> None:
+    rows = [cve(severity="Important"), cve(severity="Important"), cve(severity="Critical")]
+    result = run(findings_config, cves=rows).vulnerabilities
+    assert result.vuln_severity_counts == [
+        {"value": "Critical", "count": 1},
+        {"value": "Important", "count": 2},
+    ]
+    assert result.vuln_other_count == 2
 
 
 def test_oldest_first_found_is_per_severity_and_keeps_original_text(
@@ -278,37 +336,70 @@ def test_oldest_first_found_is_per_severity_and_keeps_original_text(
         cve(severity="Critical", absoluteFirstFoundDate="2026-11-20T00:00:00Z"),
         cve(severity="Critical", absoluteFirstFoundDate="2026-11-10"),
         cve(severity="High", absoluteFirstFoundDate="2026-10-01T00:00:00Z"),
-        cve(severity="Low", absoluteFirstFoundDate=None),
+        cve(severity="Low", absoluteFirstFoundDate="2026-09-01"),
     ]
     result = run(findings_config, cves=rows).vulnerabilities
     assert result.vuln_oldest_critical_first_found == "2026-11-10"
     assert result.vuln_oldest_high_first_found == "2026-10-01T00:00:00Z"
     assert result.vuln_oldest_medium_first_found is None
-    assert result.vuln_oldest_low_first_found is None
+    assert result.vuln_oldest_low_first_found == "2026-09-01"
 
 
-def test_cve_id_lists_cover_critical_and_high_only_sorted_unique(
+def test_a_row_without_a_first_found_date_makes_the_oldest_unknown_not_understated(
     findings_config: FindingConfig,
 ) -> None:
     rows = [
-        cve(cveId="CVE-3", severity="Critical"),
-        cve(cveId="CVE-1", severity="Critical"),
-        cve(cveId="CVE-1", severity="Critical"),
-        cve(cveId="CVE-2", severity="High"),
+        cve(severity="Critical", absoluteFirstFoundDate=None),
+        cve(severity="Critical", absoluteFirstFoundDate="2026-04-30T00:00:00Z"),
+    ]
+    assert run(findings_config, cves=rows).vulnerabilities.vuln_oldest_critical_first_found is None
+
+
+@pytest.mark.parametrize("zero", ["0001-01-01T00:00:00Z", "0001-01-01"])
+def test_the_zero_time_counts_as_a_missing_date(findings_config: FindingConfig, zero: str) -> None:
+    rows = [
+        cve(severity="High", absoluteFirstFoundDate=zero),
+        cve(severity="High", absoluteFirstFoundDate="2026-04-30T00:00:00Z"),
+    ]
+    result = run(findings_config, cves=rows).vulnerabilities
+    assert result.vuln_oldest_high_first_found is None
+    assert result.vuln_critical_high_findings[0]["firstFound"] is None
+
+
+def test_critical_and_high_findings_are_listed_with_their_dates_sorted_and_unique(
+    findings_config: FindingConfig,
+) -> None:
+    rows = [
+        cve(cveId="CVE-3", severity="High", absoluteFirstFoundDate="2026-10-01"),
+        cve(cveId="CVE-2", severity="Critical", absoluteFirstFoundDate="2026-11-01"),
+        cve(cveId="CVE-1", severity="Critical", absoluteFirstFoundDate="2026-11-05"),
+        cve(cveId="CVE-1", severity="critical", absoluteFirstFoundDate="2026-11-05"),
         cve(cveId="CVE-9", severity="Medium"),
     ]
     result = run(findings_config, cves=rows).vulnerabilities
-    assert result.vuln_critical_cve_ids == ["CVE-1", "CVE-3"]
-    assert result.vuln_high_cve_ids == ["CVE-2"]
+    assert result.vuln_critical_high_findings == [
+        {"cveId": "CVE-1", "severity": "critical", "firstFound": "2026-11-05"},
+        {"cveId": "CVE-2", "severity": "critical", "firstFound": "2026-11-01"},
+        {"cveId": "CVE-3", "severity": "high", "firstFound": "2026-10-01"},
+    ]
 
 
-def test_vulnerability_last_scan_and_empty_list(findings_config: FindingConfig) -> None:
+def test_vulnerability_last_scan_and_a_clean_endpoint(findings_config: FindingConfig) -> None:
     rows = [cve(lastScanDate="2026-12-01"), cve(lastScanDate="2026-12-09T00:00:00Z")]
     assert run(findings_config, cves=rows).vulnerabilities.vuln_last_scan == "2026-12-09T00:00:00Z"
-    empty = run(findings_config, cves=[]).vulnerabilities
-    assert empty.vuln_critical_count == 0
-    assert empty.vuln_last_scan is None
-    assert empty.vuln_critical_cve_ids == []
+    clean = run(findings_config, cves=[]).vulnerabilities
+    assert (clean.vuln_finding_count, clean.vuln_critical_count) == (0, 0)
+    assert clean.vuln_last_scan is None
+    assert clean.vuln_critical_high_findings == []
+
+
+def test_an_endpoint_level_vulnerability_scan_date_covers_a_clean_endpoint(
+    env: dict[str, str],
+) -> None:
+    env["TANIUM_FINDING_FIELDS"] = '{"endpointVulnerabilityScan": "lastVulnScan"}'
+    config = load_tanium_config(env).findings
+    clean = run(config, cves=[], lastVulnScan="2026-12-07T00:00:00Z").vulnerabilities
+    assert clean.vuln_last_scan == "2026-12-07T00:00:00Z"
 
 
 def test_the_first_found_field_name_is_configurable(env: dict[str, str]) -> None:
@@ -316,6 +407,26 @@ def test_the_first_found_field_name_is_configurable(env: dict[str, str]) -> None
     config = load_tanium_config(env).findings
     rows = [{"cveId": "C", "severity": "High", "firstFound": "2026-01-01"}]
     assert run(config, cves=rows).vulnerabilities.vuln_oldest_high_first_found == "2026-01-01"
+
+
+def test_omitted_optional_fields_make_dependent_outputs_null_not_zero(env: dict[str, str]) -> None:
+    env["TANIUM_FINDING_FIELDS"] = (
+        '{"category": null, "profile": null, "cveId": null, "complianceScanDate": null}'
+    )
+    config = load_tanium_config(env).findings
+    comply = run(config, complying=[{"standard": "CIS", "state": "fail", "ruleId": "r"}]).comply
+    assert comply.comply_error_count is None
+    assert comply.comply_category_counts is None
+    assert comply.comply_last_scan is None
+    assert comply.comply_fail_count == 1
+    assert comply.comply_standards == [
+        {"standard": "CIS", "standardVersion": None, "profile": None}
+    ]
+    vulns = run(config, cves=[{"severity": "Critical"}]).vulnerabilities
+    assert vulns.vuln_critical_high_findings == [
+        {"cveId": None, "severity": "critical", "firstFound": None}
+    ]
+    assert vulns.vuln_critical_count == 1
 
 
 # ----------------------------------------------------------------------------- dates and parsing
@@ -339,6 +450,12 @@ def test_latest_and_earliest_compare_across_zones_and_return_original_text() -> 
     assert earliest(values, "x") == "2026-12-09"
 
 
+def test_equal_instants_pick_the_same_text_whatever_the_row_order() -> None:
+    values = ["2026-12-09T00:00:00Z", "2026-12-09T00:00:00+00:00"]
+    assert latest(values, "x") == latest(values[::-1], "x")
+    assert earliest(values, "x") == earliest(values[::-1], "x")
+
+
 def test_latest_of_nothing_is_none() -> None:
     assert latest([], "x") is None
     assert earliest([], "x") is None
@@ -353,12 +470,14 @@ def test_latest_of_nothing_is_none() -> None:
         (["-1"], None),
         (["3.5"], None),
         (["a"], None),
+        (["²"], None),
+        (["٣"], None),
         (["1", "2"], None),
         ([], None),
         (None, None),
     ],
 )
-def test_parse_count_is_strict(values: Any, expected: Any) -> None:
+def test_parse_count_is_strict_and_ascii_only(values: Any, expected: Any) -> None:
     assert parse_count(values) == expected
 
 
@@ -379,19 +498,13 @@ def test_parse_flag_is_strict(values: Any, expected: Any) -> None:
     assert parse_flag(values) is expected
 
 
-def test_omitted_optional_fields_make_dependent_outputs_null_not_zero(
-    env: dict[str, str],
-) -> None:
-    env["TANIUM_FINDING_FIELDS"] = (
-        '{"category": null, "profile": null, "cveId": null, "complianceScanDate": null}'
-    )
-    config = load_tanium_config(env).findings
-    comply = run(config, complying=[{"standard": "CIS", "state": "fail", "ruleId": "r"}]).comply
-    assert comply.comply_error_count is None
-    assert comply.comply_last_scan is None
-    assert comply.comply_fail_count == 1
-    assert comply.comply_standards == [ComplyStandard("CIS", None, None)]
-    vulns = run(config, cves=[{"severity": "Critical"}]).vulnerabilities
-    assert vulns.vuln_critical_cve_ids is None
-    assert vulns.vuln_high_cve_ids is None
-    assert vulns.vuln_critical_count == 1
+def test_the_same_application_is_one_shared_entry_across_endpoints() -> None:
+    first = software([{"name": "Office Suite", "version": "16.0"}])
+    second = software([{"name": "Office Suite", "version": "16.0"}, {"name": "Zed"}])
+    shared = next(e for e in second.installed_software if e["name"] == "Office Suite")
+    assert first.installed_software[0] is shared
+
+
+def test_applications_that_differ_in_version_are_separate_entries() -> None:
+    result = software([{"name": "App", "version": "1"}, {"name": "App", "version": "2"}])
+    assert result.installed_software[0] is not result.installed_software[1]

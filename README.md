@@ -68,8 +68,8 @@ Everything comes from environment variables; `.env.example` lists them all. For 
 
 | Variable | Needed by | Meaning |
 | --- | --- | --- |
-| `TANIUM_URL` | sync, dry-run | Gateway origin, https, no path. Tanium Cloud uses the `-api` host. |
-| `TANIUM_API_TOKEN` | sync, dry-run | Tanium API token, sent in the `session` header. |
+| `TANIUM_URL` | sync, dry-run, probe | Gateway origin, https, no path. Tanium Cloud uses the `-api` host. |
+| `TANIUM_API_TOKEN` | sync, dry-run, probe | Tanium API token, sent in the `session` header. |
 | `TANIUM_PAGE_SIZE` | optional | Endpoints per page, 1 to 5000, default 100. |
 | `TANIUM_SENSOR_*` | optional | Sensor name behind each posture field (see below). |
 | `TANIUM_SKIP_FIELDS` | optional | Comma list of `isEncrypted`, `primaryUser`, `sentinel` to leave out of the Tanium query if your tenant rejects them. They publish as `null`. |
@@ -96,7 +96,7 @@ own "no result" and `TSE-Error` text becomes `null`; every other value is kept e
 returns it, and the Windows Defender block is present with `null` fields on other platforms.
 
 Empty-data guard. A real sync stops if a sensor field you configured, an enabled module's main
-fields, or `isEncrypted`, `primaryUser` or `sentinel` (unless skipped), has no data on every endpoint: a wrong or unlicensed
+fields, or `isEncrypted`, `primaryUser` or `sentinel` (unless skipped), has no data on every endpoint (for the software count, zero applications everywhere counts as no data): a wrong or unlicensed
 sensor, or one not registered in Tanium Data Service, would otherwise replace good evidence with
 empty values. List the field in `TANIUM_ALLOW_EMPTY_FIELDS` once you confirm that is expected, for
 example `antivirusRegistered` and `sentinel` on a fleet without Windows.
@@ -105,19 +105,21 @@ example `antivirusRegistered` and `sentinel` on a fleet without Windows.
 
 Off by default. Tanium holds the raw data, this tool moves and summarizes it, and Drata tests judge
 it. Nothing here decides pass or fail, so every threshold (scan age, remediation days, tolerances)
-lives in a Drata test and can change without a code change. Each enabled module adds one pull from
-Tanium and fills its fields; a disabled module leaves its fields `null`.
+lives in a Drata test and can change without a code change. A disabled module leaves its fields
+`null`. The software module has its own pull from Tanium, `comply` and `vulnerabilities` share one,
+and `patch` reads the Patch sensors in the inventory pull.
 
 | Module | Needs | Adds to each record |
 | --- | --- | --- |
 | `software` | Tanium Core inventory | installed software and its count; optional match groups |
-| `comply` | Tanium Comply | standards and profiles, last scan, failure and error counts, failed rule IDs; optional rule groups |
-| `vulnerabilities` | Tanium Comply | last scan, counts by severity, oldest first-found date by severity, critical and high CVE IDs |
+| `comply` | Tanium Comply | standards and profiles, last scan, finding, failure and error counts, failed rule IDs, state and category distributions; optional rule groups |
+| `vulnerabilities` | Tanium Comply | last scan, finding count, counts and distribution by severity, oldest first-found date by severity, critical and high findings with their dates |
 | `patch` | Tanium Patch | raw Patch sensor values, plus a parsed applicable count and aged flag |
 
 Pulls run one after another, never in parallel. The inventory pass uses `TANIUM_PAGE_SIZE`; the
 software and Comply passes use smaller pages because their responses are large. If Tanium answers
-"response too large", that pass restarts with half the page size, up to three times.
+"response too large", that pass restarts from its first page with half the page size, down to
+one endpoint per page, and then fails naming the pass.
 
 What is summarized, and how:
 
@@ -125,18 +127,33 @@ What is summarized, and how:
 * Dates are passed through in Tanium's own text. "Latest" and "oldest" are chosen by parsed ISO
   date; a value that is not an ISO date stops the run and shows the value, because the age basis
   must never be guessed.
-* Severity is matched case-insensitively to critical, high, medium and low; anything else is counted
-  in `vulnOtherCount`. Oldest first-found uses the `cveFirstFound` field (default
-  `absoluteFirstFoundDate`).
-* `complyFailCount` counts findings whose state equals `TANIUM_COMPLY_FAIL_STATE`;
-  `complyErrorCount` counts findings whose category equals `TANIUM_COMPLY_ERROR_CATEGORY`.
-* An endpoint Tanium returns with no findings gets zero counts; an endpoint a pull does not return
-  gets `null` and is logged once.
+* Counts are finding rows, not distinct items: the same CVE on two packages counts twice, and the
+  ID lists are distinct. Severity is matched case-insensitively, ignoring surrounding spaces, to
+  critical, high, medium and low; anything else is counted in `vulnOtherCount`. Oldest first-found
+  uses the `cveFirstFound` field (default `absoluteFirstFoundDate`).
+* The record also carries the raw distributions (`complyStateCounts`, `complyCategoryCounts`,
+  `vulnSeverityCounts`: each distinct value and how many rows have it), so a wrong vocabulary is
+  visible in the evidence. `complyFailCount` counts findings whose state equals
+  `TANIUM_COMPLY_FAIL_STATE`; `complyErrorCount` counts findings whose category equals
+  `TANIUM_COMPLY_ERROR_CATEGORY`. A run warns when no finding has the configured fail state, or
+  when severities fall into `vulnOtherCount`, and lists the values it saw.
+* No Comply findings at all for an endpoint means no evidence: its Comply fields are `null`, not
+  zero, so an endpoint that was never scanned cannot pass a "zero failures" test. Zero CVE rows is
+  different: a clean endpoint gets zero counts and `vulnLastScan` stays `null`, because scan time is
+  read from the rows. If your Comply exposes an endpoint-level scan time, name its field with
+  `endpointComplianceScan` or `endpointVulnerabilityScan` in `TANIUM_FINDING_FIELDS` (the probe's
+  introspection lists the candidates) and it is used as well.
+* A vulnerability row without a first-found date, or with the zero time `0001-01-01`, makes the
+  oldest date for its severity `null` rather than understate the age; `vulnCriticalHighFindings`
+  lists each critical and high finding with its date (`null` if unknown).
+* An endpoint a pull does not return gets `null` and is logged once.
 * Match groups turn long lists into short evidence. Point `TANIUM_SOFTWARE_GROUPS_FILE` or
   `TANIUM_RULE_GROUPS_FILE` at JSON such as `{"unauthorized": ["^torrent", "p2p"]}`: each group is
   a list of case-insensitive regular expressions. Software patterns are searched in the text
   `name version`; rule patterns in the IDs of failed rules. The record carries each group's name,
-  match count and matched items; no list ships with this tool.
+  how many items matched (`count`), how many items the group's patterns applied to (`evaluated`,
+  so a rule that was never evaluated is distinguishable from one that passed) and the matched
+  items; no list ships with this tool.
 * Comply and CVE field names come from Tanium documentation and are unconfirmed on a live tenant.
   Run `probe` to see the real ones, rename them in `TANIUM_FINDING_FIELDS`, or set an optional one
   (`standard`, `standardVersion`, `profile`, `category`, the date fields, `cveId`) to `null` to
@@ -151,10 +168,10 @@ would target (confirm the mapping against your own crosswalk):
 | Asset inventory | 1.1, 3.2 | `serialNumber`, `primaryUser.email`, `eidLastSeen` |
 | Software inventory | 2.4 | `installedSoftware`, `installedSoftwareCount` |
 | Unauthorized software (detection) | 2.2, 2.3, 2.5 | `softwareGroups` |
-| Secure configuration baseline | 4.1, 4.2, 16.7, 16.10 | `complyStandards`, `complyLastScan`, `complyFailCount`, `complyErrorCount` |
+| Secure configuration baseline | 4.1, 4.2, 16.7, 16.10 | `complyStandards`, `complyLastScan`, `complyFindingCount`, `complyFailCount`, `complyErrorCount` |
 | Default accounts, command-line audit logging | 4.7, 8.8 | `complyRuleGroups`, `complyFailedRuleIds` |
 | Vulnerability scanning | 7.5 | `vulnLastScan` |
-| Vulnerability remediation | 7.7, 16.2 | `vuln*Count`, `vuln*OldestFirstFound`, `vulnCriticalCveIds`, `vulnHighCveIds` |
+| Vulnerability remediation | 7.7, 16.2 | `vuln*Count`, `vuln*OldestFirstFound`, `vulnCriticalHighFindings`, `vulnSeverityCounts` |
 | Patching | 7.3, 7.4, 12.1 | `patchApplicableCount`, `patchHasAged`, `patchApplicablePatchCount`, `patchHasAgedApplicablePatches` |
 | Endpoint posture | 13.5 | the fields above |
 
@@ -241,6 +258,8 @@ An exception means the run failed and the invocation should be treated as failed
 | `Cannot query field` | Set `TANIUM_SKIP_FIELDS` to the groups the tenant does not expose. |
 | `expected true or false` or `expected text` | A field has a type the mapper does not know; report it, or skip the group. |
 | `no data for ... on all N endpoints` | Check the sensor name, licence and Data Service registration, or acknowledge in `TANIUM_ALLOW_EMPTY_FIELDS`. |
+| `no finding has state '...'` | `TANIUM_COMPLY_FAIL_STATE` does not match any state Tanium returned; the warning lists the states seen. |
+| `severities counted as other` | Tanium uses severity names other than critical, high, medium, low; the warning lists them. |
 | `unrecognized date` | A finding date is not ISO text; run `probe` to see the format. |
 | `response too large ... retried down to page size 1` | One endpoint's data exceeds Tanium's limit; leave that module out. |
 | `Cannot query field` on the findings pass | Rename the field in `TANIUM_FINDING_FIELDS`, or set an optional one to `null`. |
@@ -296,12 +315,15 @@ the real values.
 | `isEncrypted`* | boolean or null |
 | `diskEncryptionStatus`, `firewallStatus`, `screenSaverActive` | list of text or null |
 | `screenLockTimeout`, `osAutoUpdate`, `antivirusRegistered` | list of text or null |
-| `installedSoftware` (`name`, `version`), `softwareGroups` (`group`, `count`, `items`) | list of objects or null |
-| `installedSoftwareCount` | number or null |
-| `complyStandards` (`standard`, `standardVersion`, `profile`), `complyRuleGroups` | list of objects or null |
+| `installedSoftware` (`name`, `version`), `softwareGroups` (`group`, `count`, `evaluated`, `items`) | list of objects or null |
+| `installedSoftwareCount`, `complyFindingCount`, `vulnFindingCount` | number or null |
+| `complyStandards` (`standard`, `standardVersion`, `profile`) | list of objects or null |
+| `complyRuleGroups` (`group`, `count`, `evaluated`, `items`) | list of objects or null |
+| `complyStateCounts`, `complyCategoryCounts`, `vulnSeverityCounts` (`value`, `count`) | list of objects or null |
+| `vulnCriticalHighFindings` (`cveId`, `severity`, `firstFound`) | list of objects or null |
 | `complyLastScan`, `vulnLastScan` | date text or null |
 | `complyFailCount`, `complyErrorCount` | number or null |
-| `complyFailedRuleIds`, `vulnCriticalCveIds`, `vulnHighCveIds` | list of text or null |
+| `complyFailedRuleIds` | list of text or null |
 | `vulnCriticalCount`, `vulnHighCount`, `vulnMediumCount`, `vulnLowCount`, `vulnOtherCount` | number or null |
 | `vulnOldestCriticalFirstFound`, `vulnOldestHighFirstFound`, `vulnOldestMediumFirstFound`, `vulnOldestLowFirstFound` | date text or null |
 | `patchApplicablePatchCount`, `patchHasAgedApplicablePatches`, `patchListCompliance` | list of text or null |

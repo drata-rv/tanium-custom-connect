@@ -309,7 +309,7 @@ def test_modules_off_leave_every_module_field_null_and_silent(
     module_fields = [
         k for k in payload if k.startswith(("installed", "software", "comply", "vuln", "patch"))
     ]
-    assert len(module_fields) == 26
+    assert len(module_fields) == 30
     assert all(payload[key] is None for key in module_fields)
     assert "patch" not in caplog.text.casefold()
     assert "installedSoftware" not in caplog.text
@@ -326,7 +326,7 @@ def test_software_evidence_reaches_the_payload_with_camel_case_keys(
     ]
     assert payload["installedSoftwareCount"] == 3
     assert payload["softwareGroups"] == [
-        {"group": "unauthorized", "count": 1, "items": ["Torrent Client 3.1"]}
+        {"group": "unauthorized", "count": 1, "evaluated": 1, "items": ["Torrent Client 3.1"]}
     ]
     assert cis_payloads["100004"]["installedSoftware"] == []
     assert cis_payloads["100004"]["installedSoftwareCount"] == 0
@@ -346,20 +346,41 @@ def test_comply_and_vulnerability_evidence_reach_the_payload(
         "rule_guest_account_disabled",
     ]
     assert payload["complyRuleGroups"] == [
-        {"group": "logging", "count": 1, "items": ["rule_audit_process_creation"]}
+        {
+            "group": "logging",
+            "count": 1,
+            "evaluated": 1,
+            "items": ["rule_audit_process_creation"],
+        }
+    ]
+    assert payload["complyFindingCount"] == 4
+    assert payload["complyStateCounts"] == [
+        {"value": "fail", "count": 2},
+        {"value": "pass", "count": 2},
     ]
     assert payload["vulnCriticalCount"] == 1
+    assert payload["vulnFindingCount"] == 3
     assert payload["vulnOldestHighFirstFound"] == "2026-10-01T00:00:00Z"
-    assert payload["vulnCriticalCveIds"] == ["CVE-2026-0001"]
+    assert payload["vulnCriticalHighFindings"] == [
+        {"cveId": "CVE-2026-0001", "severity": "critical", "firstFound": "2026-11-20T00:00:00Z"},
+        {"cveId": "CVE-2026-0002", "severity": "high", "firstFound": "2026-10-01T00:00:00Z"},
+    ]
+    assert payload["vulnSeverityCounts"] == [
+        {"value": "Critical", "count": 1},
+        {"value": "High", "count": 1},
+        {"value": "Medium", "count": 1},
+    ]
     assert payload["vulnLastScan"] == "2026-12-06T00:00:00Z"
 
 
-def test_an_endpoint_with_empty_findings_has_zero_counts_not_nulls(
+def test_empty_comply_findings_are_no_data_but_a_clean_vulnerability_list_is_zero(
     cis_payloads: dict[str, dict[str, Any]],
 ) -> None:
     payload = cis_payloads["100004"]
-    assert (payload["complyFailCount"], payload["vulnCriticalCount"]) == (0, 0)
-    assert payload["complyLastScan"] is None
+    assert payload["complyFindingCount"] is None
+    assert payload["complyFailCount"] is None
+    assert (payload["vulnFindingCount"], payload["vulnCriticalCount"]) == (0, 0)
+    assert payload["vulnLastScan"] is None
     assert payload["vulnOldestCriticalFirstFound"] is None
 
 
@@ -378,8 +399,8 @@ def test_an_endpoint_missing_from_a_pass_is_null_and_reported_once(
     assert missing["complyFailCount"] is None
     assert missing["vulnCriticalCount"] is None
     assert missing["installedSoftwareCount"] == 1
-    assert "complyFailCount: Tanium supplied no value on 1 of 4" in caplog.text
-    assert "vulnCriticalCount: Tanium supplied no value on 1 of 4" in caplog.text
+    assert "complyFindingCount: Tanium supplied no value on 2 of 4" in caplog.text
+    assert "vulnFindingCount: Tanium supplied no value on 1 of 4" in caplog.text
 
 
 def test_patch_sensor_text_is_parsed_strictly_and_raw_values_are_kept(
@@ -434,3 +455,14 @@ def test_a_disabled_patch_sensor_is_reported_as_unconfigured_when_the_module_is_
     with caplog.at_level(logging.WARNING):
         map_endpoints(nodes, config.sensors, frozenset(), Enrichment(config.modules))
     assert "patchListCompliance: no Tanium source configured" in caplog.text
+
+
+def test_building_a_payload_does_not_copy_the_large_lists(
+    env: dict[str, str], tmp_path: Path, nodes: Nodes, load_fixture: Callable[[str], Any]
+) -> None:
+    config = load_tanium_config(cis_env(env, tmp_path))
+    enrichment = enrichment_from_fixtures(load_fixture, config)
+    record = map_endpoints(nodes, config.sensors, config.skip_fields, enrichment)[0]
+    payload = record.to_payload()
+    assert payload["installedSoftware"] is record.software.installed_software
+    assert payload["complyFailedRuleIds"] is record.comply.comply_failed_rule_ids

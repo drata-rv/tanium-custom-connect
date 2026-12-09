@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--sample",
         type=int,
-        default=DEFAULT_SAMPLE,
+        default=None,
         help=f"probe: endpoints to sample per pass, 1 to {MAX_SAMPLE} (default {DEFAULT_SAMPLE})",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="log at debug level")
@@ -72,6 +72,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command != "sync" and (args.dry_run or args.accept_shrink):
         parser.error(f"{args.command} takes no sync options")
+    if args.sample is not None and args.command != "probe":
+        parser.error("--sample applies to probe only")
+    args.sample = DEFAULT_SAMPLE if args.sample is None else args.sample
     if not 1 <= args.sample <= MAX_SAMPLE:
         parser.error(f"--sample must be between 1 and {MAX_SAMPLE}")
     if args.dry_run and args.accept_shrink:

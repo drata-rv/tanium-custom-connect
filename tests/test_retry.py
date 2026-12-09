@@ -103,3 +103,29 @@ def test_long_causes_are_truncated(waits: list[float]) -> None:
     with pytest.raises(TransportError) as caught:
         send_with_retry(scripted(failure), POLICY, "x")
     assert len(str(caught.value)) < 300
+
+
+def test_a_skip_predicate_stops_retries_of_a_retryable_status(waits: list[float]) -> None:
+    class Marked(requests.Response):
+        text = "ResourceExhausted"  # type: ignore[assignment]
+
+    def send() -> requests.Response:
+        marked = Marked()
+        marked.status_code = 500
+        return marked
+
+    policy = RetryPolicy(
+        retry_statuses=frozenset({500}),
+        max_attempts=3,
+        skip_retry=lambda response: "ResourceExhausted" in response.text,
+    )
+    assert send_with_retry(send, policy, "x").status_code == 500
+    assert waits == []
+
+
+def test_a_skip_predicate_that_says_no_still_retries(waits: list[float]) -> None:
+    policy = RetryPolicy(
+        retry_statuses=frozenset({500}), max_attempts=3, skip_retry=lambda response: False
+    )
+    assert send_with_retry(scripted([500, 200]), policy, "x").status_code == 200
+    assert len(waits) == 1
