@@ -1,0 +1,31 @@
+{
+  "errors": [
+    {
+      "message": "sensors: (1: (name: must refer to an existing sensor.).).",
+      "path": ["endpoints"],
+      "extensions": { "fieldPath": ["edges", "node", "sensorReadings"] }
+    }
+  ],
+  "data": {
+    "endpoints": {
+      "edges": [
+        {
+          "node": {
+            "id": "100001",
+            "name": "win-lt-0142.example.com",
+            "sensorReadings": {
+              "columns": [
+                {
+                  "name": "Storage Encryption Status",
+                  "values": ["C: Encrypted"],
+                  "sensor": { "name": "Storage Encryption Status" }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "pageInfo": { "hasNextPage": false, "endCursor": "cursor-end" }
+    }
+  }
+}

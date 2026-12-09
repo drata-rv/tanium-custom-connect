@@ -1,0 +1,169 @@
+{
+  "data": {
+    "endpoints": {
+      "edges": [
+        {
+          "node": {
+            "id": "100001",
+            "computerID": "2847561934",
+            "name": "win-lt-0142.example.com",
+            "domainName": "corp.example.com",
+            "serialNumber": "TEST-SERIAL-001",
+            "systemUUID": "00000000-0000-0000-0000-000000000001",
+            "manufacturer": "Example Corp",
+            "model": "Example Laptop 840",
+            "chassisType": "Notebook",
+            "isVirtual": false,
+            "isEncrypted": true,
+            "ipAddress": "192.0.2.41",
+            "macAddresses": ["00:00:5E:00:53:01"],
+            "eidFirstSeen": "2025-03-14T16:02:11Z",
+            "eidLastSeen": "2026-12-08T15:41:07Z",
+            "lastLoggedInUser": "CORP\\jdoe",
+            "primaryUser": { "name": "Jane Doe", "email": "jane.doe@example.com" },
+            "os": {
+              "name": "Microsoft Windows 11 Enterprise",
+              "platform": "Windows",
+              "generation": "Windows 11"
+            },
+            "sentinel": {
+              "windowsDefender": {
+                "installed": "True",
+                "antivirusEnabled": "True",
+                "antiSpywareEnabled": "True",
+                "healthy": "true",
+                "antivirusSignatureUpdateAge": "0",
+                "clientVersion": "4.18.24090.11",
+                "processEnabled": "True",
+                "quickScanAge": "1"
+              }
+            },
+            "sensorReadings": {
+              "columns": [
+                {
+                  "name": "Storage Encryption Status",
+                  "values": ["C: Encrypted"],
+                  "sensor": { "name": "Storage Encryption Status" }
+                },
+                {
+                  "name": "Firewall Status",
+                  "values": ["Enabled"],
+                  "sensor": { "name": "Firewall Status" }
+                },
+                {
+                  "name": "Screen Saver Active",
+                  "values": ["True"],
+                  "sensor": { "name": "Screen Saver Active" }
+                },
+                {
+                  "name": "Windows Security Center Registered Antivirus Software",
+                  "values": ["Example Antivirus"],
+                  "sensor": { "name": "Windows Security Center Registered Antivirus Software" }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "node": {
+            "id": "100002",
+            "computerID": "3918274650",
+            "name": "mac-lt-0077.example.com",
+            "domainName": "(none)",
+            "serialNumber": "TEST-SERIAL-002",
+            "systemUUID": "00000000-0000-0000-0000-000000000002",
+            "manufacturer": "Example Corp",
+            "model": "Example Notebook Pro",
+            "chassisType": "Notebook",
+            "isVirtual": false,
+            "isEncrypted": true,
+            "ipAddress": "192.0.2.88",
+            "macAddresses": ["00:00:5E:00:53:02"],
+            "eidFirstSeen": "2025-07-01T09:15:44Z",
+            "eidLastSeen": "2026-12-08T14:58:30Z",
+            "lastLoggedInUser": "asmith",
+            "primaryUser": { "name": "Alex Smith", "email": "alex.smith@example.com" },
+            "os": { "name": "macOS 15.6.1", "platform": "Mac", "generation": "macOS 15" },
+            "sentinel": null,
+            "sensorReadings": {
+              "columns": [
+                {
+                  "name": "Storage Encryption Status",
+                  "values": ["FileVault On"],
+                  "sensor": { "name": "Storage Encryption Status" }
+                },
+                {
+                  "name": "Firewall Status",
+                  "values": ["[no results]"],
+                  "sensor": { "name": "Firewall Status" }
+                },
+                {
+                  "name": "Screen Saver Active",
+                  "values": ["True"],
+                  "sensor": { "name": "Screen Saver Active" }
+                },
+                {
+                  "name": "Windows Security Center Registered Antivirus Software",
+                  "values": ["[no results]"],
+                  "sensor": { "name": "Windows Security Center Registered Antivirus Software" }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "node": {
+            "id": "100003",
+            "computerID": "1867570226",
+            "name": "lnx-build-03.example.com",
+            "domainName": "(none)",
+            "serialNumber": "Not Specified",
+            "systemUUID": "TSE-Error: Unknown - dmidecode unavailable",
+            "manufacturer": "Example Corp",
+            "model": "Example Rack Server",
+            "chassisType": "Rack Mount Chassis",
+            "isVirtual": false,
+            "isEncrypted": false,
+            "ipAddress": "192.0.2.40",
+            "macAddresses": ["00:00:5E:00:53:03"],
+            "eidFirstSeen": "2024-11-20T22:10:05Z",
+            "eidLastSeen": "2026-12-07T03:12:59Z",
+            "lastLoggedInUser": "reboot",
+            "primaryUser": { "name": null, "email": null },
+            "os": {
+              "name": "Red Hat Enterprise Linux release 9.4 (Plow)",
+              "platform": "Linux",
+              "generation": "Red Hat Enterprise Linux 9"
+            },
+            "sentinel": null,
+            "sensorReadings": {
+              "columns": [
+                {
+                  "name": "Storage Encryption Status",
+                  "values": ["[no results]"],
+                  "sensor": { "name": "Storage Encryption Status" }
+                },
+                {
+                  "name": "Firewall Status",
+                  "values": ["TSE-Error: Sensor not supported on this platform"],
+                  "sensor": { "name": "Firewall Status" }
+                },
+                {
+                  "name": "Screen Saver Active",
+                  "values": ["[no results]"],
+                  "sensor": { "name": "Screen Saver Active" }
+                },
+                {
+                  "name": "Windows Security Center Registered Antivirus Software",
+                  "values": ["[no results]"],
+                  "sensor": { "name": "Windows Security Center Registered Antivirus Software" }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "pageInfo": { "hasNextPage": true, "endCursor": "cursor-page-2" }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "data": {
+    "endpoints": {
+      "edges": [
+        {
+          "node": {
+            "id": 100004,
+            "computerID": null,
+            "name": "vm-app-09.example.com",
+            "domainName": "corp.example.com",
+            "serialNumber": "TEST-SERIAL-004",
+            "systemUUID": "00000000-0000-0000-0000-000000000004",
+            "manufacturer": "Example Corp",
+            "model": "Example Virtual Platform",
+            "chassisType": "Virtual",
+            "isVirtual": "true",
+            "isEncrypted": "false",
+            "ipAddress": "192.0.2.90",
+            "macAddresses": null,
+            "eidFirstSeen": "2026-01-05T10:00:00Z",
+            "eidLastSeen": "2026-12-08T15:00:00Z",
+            "lastLoggedInUser": "CORP\\svc-app",
+            "primaryUser": null,
+            "os": {
+              "name": "Microsoft Windows Server 2022 Standard",
+              "platform": "Windows",
+              "generation": "Windows Server 2022"
+            },
+            "sentinel": {
+              "windowsDefender": {
+                "installed": "False",
+                "antivirusEnabled": "[no results]",
+                "antiSpywareEnabled": null,
+                "healthy": null,
+                "antivirusSignatureUpdateAge": null,
+                "clientVersion": null,
+                "processEnabled": null,
+                "quickScanAge": null
+              }
+            },
+            "sensorReadings": {
+              "columns": [
+                {
+                  "name": "Storage Encryption Status",
+                  "values": ["C: Not Encrypted", "D: Encrypted"],
+                  "sensor": { "name": "Storage Encryption Status" }
+                },
+                {
+                  "name": "Firewall Status",
+                  "values": ["Enabled"],
+                  "sensor": { "name": "Firewall Status" }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "pageInfo": { "hasNextPage": false, "endCursor": "cursor-end" }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "errors": [
+    {
+      "message": "Error fetching endpoints: response error: rpc error: code = ResourceExhausted desc = grpc: received message larger than max (28156311 vs. 4194304)",
+      "extensions": { "serviceName": "graphql-platform", "code": "DOWNSTREAM_SERVICE_ERROR" }
+    }
+  ],
+  "data": { "endpoints": null }
+}

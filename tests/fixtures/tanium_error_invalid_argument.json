@@ -1,0 +1,12 @@
+{
+  "errors": [
+    {
+      "message": "Invalid request",
+      "path": ["endpoints"],
+      "extensions": {
+        "fieldPath": ["edges", "node", "sensorReadings"],
+        "argumentErrors": [{ "code": "validation_exists", "path": ["sensors", 0, "name"] }]
+      }
+    }
+  ]
+}
