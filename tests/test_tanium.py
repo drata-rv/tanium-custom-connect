@@ -9,7 +9,14 @@ import responses
 
 from tanium_drata.config import OPTIONAL_FIELD_GROUPS, TaniumConfig, load_tanium_config
 from tanium_drata.errors import TaniumError, TransportError
-from tanium_drata.tanium import GATEWAY_PATH, OPTIONAL_FIELDS, TaniumClient, build_query
+from tanium_drata.queries import (
+    OPTIONAL_FIELDS,
+    base_pass,
+    build_query,
+    findings_pass,
+    software_pass,
+)
+from tanium_drata.tanium import GATEWAY_PATH, TaniumClient
 
 URL = "https://example-api.cloud.tanium.com" + GATEWAY_PATH
 
@@ -103,13 +110,13 @@ def test_partial_errors_keep_data_and_are_logged(
 
 
 @responses.activate
-def test_resource_exhausted_is_not_retried_and_hints_page_size(
+def test_resource_exhausted_halves_the_page_size_then_gives_up_with_a_hint(
     config: TaniumConfig, load_fixture: Callable[[str], Any]
 ) -> None:
     responses.post(URL, json=load_fixture("tanium_error_resource_exhausted.json"))
-    with pytest.raises(TaniumError, match="lower TANIUM_PAGE_SIZE"):
+    with pytest.raises(TaniumError, match=r"lower the page size.*retried down to page size 1"):
         TaniumClient(config).fetch_endpoint_nodes()
-    assert len(responses.calls) == 1
+    assert [body["variables"]["first"] for body in sent_bodies()] == [2, 1]
 
 
 @responses.activate
@@ -310,3 +317,90 @@ def test_a_non_text_cursor_fails_with_a_tanium_error(config: TaniumConfig, curso
     responses.post(URL, json=page)
     with pytest.raises(TaniumError, match="did not advance"):
         TaniumClient(config).fetch_endpoint_nodes()
+
+
+@pytest.fixture
+def big_config(env: dict[str, str]) -> TaniumConfig:
+    env["TANIUM_PAGE_SIZE"] = "8"
+    return load_tanium_config(env)
+
+
+@responses.activate
+def test_resource_exhausted_restarts_the_pass_with_half_the_page_size_until_it_fits(
+    big_config: TaniumConfig, load_fixture: Callable[[str], Any]
+) -> None:
+    too_large = load_fixture("tanium_error_resource_exhausted.json")
+    responses.post(URL, json=too_large)
+    responses.post(URL, json=too_large)
+    responses.post(URL, json=load_fixture("tanium_endpoints_page2_last.json"))
+    nodes = TaniumClient(big_config).fetch_endpoint_nodes()
+    assert [str(node["id"]) for node in nodes] == ["100004"]
+    assert [body["variables"] for body in sent_bodies()] == [
+        {"first": 8, "after": None},
+        {"first": 4, "after": None},
+        {"first": 2, "after": None},
+    ]
+
+
+@responses.activate
+def test_a_restart_in_the_middle_of_a_pass_starts_from_the_first_page_without_duplicates(
+    big_config: TaniumConfig, load_fixture: Callable[[str], Any]
+) -> None:
+    responses.post(URL, json=load_fixture("tanium_endpoints_page1.json"))
+    responses.post(URL, json=load_fixture("tanium_error_resource_exhausted.json"))
+    responses.post(URL, json=load_fixture("tanium_endpoints_page1.json"))
+    responses.post(URL, json=load_fixture("tanium_endpoints_page2_last.json"))
+    nodes = TaniumClient(big_config).fetch_endpoint_nodes()
+    assert [str(node["id"]) for node in nodes] == ["100001", "100002", "100003", "100004"]
+    assert [body["variables"]["after"] for body in sent_bodies()] == [
+        None,
+        "cursor-page-2",
+        None,
+        "cursor-page-2",
+    ]
+    assert [body["variables"]["first"] for body in sent_bodies()] == [8, 8, 4, 4]
+
+
+@responses.activate
+def test_fetch_pass_keeps_only_reduced_values_and_skips_none(
+    config: TaniumConfig, load_fixture: Callable[[str], Any]
+) -> None:
+    responses.post(URL, json=load_fixture("tanium_endpoints_page1.json"))
+    responses.post(URL, json=load_fixture("tanium_endpoints_page2_last.json"))
+    results = TaniumClient(config).fetch_pass(
+        base_pass(config), lambda node: node["name"] if node["id"] != "100002" else None
+    )
+    assert list(results) == ["100001", "100003", "100004"]
+    assert results["100001"] == "win-lt-0142.example.com"
+
+
+@responses.activate
+def test_each_pass_sends_its_own_query_and_page_size(
+    env: dict[str, str], load_fixture: Callable[[str], Any]
+) -> None:
+    env.update(TANIUM_MODULES="software,comply,vulnerabilities", TANIUM_COMPLY_PAGE_SIZE="7")
+    config = load_tanium_config(env)
+    client = TaniumClient(config)
+    page = load_fixture("tanium_endpoints_page2_last.json")
+    for _ in range(2):
+        responses.post(URL, json=page)
+    client.fetch_pass(software_pass(config), lambda node: node)
+    client.fetch_pass(findings_pass(config), lambda node: node)
+    software, findings = sent_bodies()
+    assert software["variables"]["first"] == 50
+    assert "installedApplications { name version }" in software["query"]
+    assert findings["variables"]["first"] == 7
+    assert "complianceFindings {" in findings["query"]
+    assert "cveFindings {" in findings["query"]
+
+
+@responses.activate
+def test_unknown_field_hint_is_specific_to_the_pass(
+    env: dict[str, str],
+) -> None:
+    env["TANIUM_MODULES"] = "comply"
+    config = load_tanium_config(env)
+    body = {"errors": [{"message": 'Cannot query field "profile" on type "Finding".'}]}
+    responses.post(URL, json=body)
+    with pytest.raises(TaniumError, match="TANIUM_FINDING_FIELDS"):
+        TaniumClient(config).fetch_pass(findings_pass(config), lambda node: node)

@@ -163,7 +163,7 @@ def test_partial_pull_never_reaches_drata(
 ) -> None:
     mock_http.post(TANIUM_URL, json=load_fixture("tanium_endpoints_page1.json"))
     mock_http.post(TANIUM_URL, json=load_fixture("tanium_error_resource_exhausted.json"))
-    with pytest.raises(ConnectorError, match="lower TANIUM_PAGE_SIZE"):
+    with pytest.raises(ConnectorError, match="lower the page size"):
         sync(configs)
     assert drata.uploads == []
     assert drata.actions == []

@@ -1,11 +1,12 @@
-import json
 import logging
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 import requests
 
 from tanium_drata.config import TaniumConfig
 from tanium_drata.errors import TaniumError
+from tanium_drata.queries import PassSpec, base_pass
 from tanium_drata.retry import RetryPolicy, send_with_retry
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,9 @@ GATEWAY_PATH = "/plugin/products/gateway/graphql"
 SESSION_HEADER = "session"
 REQUEST_TIMEOUT = (10, 120)
 BODY_PREVIEW_CHARS = 300
+MAX_PAGE_RESTARTS = 3
+
+T = TypeVar("T")
 
 # Cursors expire five minutes after last use, so three tries with a 60s wait stay inside that.
 RETRY_POLICY = RetryPolicy(
@@ -22,61 +26,9 @@ RETRY_POLICY = RetryPolicy(
     fixed_waits={503: 60.0},
 )
 
-BASE_FIELDS = """
-        id
-        computerID
-        name
-        domainName
-        serialNumber
-        systemUUID
-        manufacturer
-        model
-        chassisType
-        isVirtual
-        ipAddress
-        macAddresses
-        eidFirstSeen
-        eidLastSeen
-        lastLoggedInUser
-        os { name platform generation }
-"""
 
-# Availability of these varies by tenant, so each one can be skipped by name.
-OPTIONAL_FIELDS = {
-    "isEncrypted": "isEncrypted",
-    "primaryUser": "primaryUser { name email }",
-    "sentinel": (
-        "sentinel { windowsDefender { installed antivirusEnabled antiSpywareEnabled healthy "
-        "antivirusSignatureUpdateAge clientVersion processEnabled quickScanAge } }"
-    ),
-}
-
-
-def build_query(sensor_names: list[str], skip_fields: frozenset[str] = frozenset()) -> str:
-    optional = "\n        ".join(
-        selection for name, selection in OPTIONAL_FIELDS.items() if name not in skip_fields
-    )
-    readings = ""
-    if sensor_names:
-        selectors = ", ".join("{name: " + json.dumps(name) + "}" for name in sensor_names)
-        readings = (
-            "sensorReadings(sensors: [" + selectors + "]) "
-            "{ columns { name values sensor { name } } }"
-        )
-    return f"""
-query endpointInventory($first: Int, $after: Cursor) {{
-  endpoints(first: $first, after: $after) {{
-    edges {{
-      node {{
-{BASE_FIELDS}
-        {optional}
-        {readings}
-      }}
-    }}
-    pageInfo {{ hasNextPage endCursor }}
-  }}
-}}
-"""
+class ResponseTooLargeError(TaniumError):
+    pass
 
 
 class TaniumClient:
@@ -84,19 +36,47 @@ class TaniumClient:
         self._config = config
         self._session = session or requests.Session()
         self._url = config.url + GATEWAY_PATH
-        self._query = build_query(config.sensors.configured(), config.skip_fields)
 
     def fetch_endpoint_nodes(self) -> list[dict[str, Any]]:
-        nodes: dict[str, dict[str, Any]] = {}
+        return list(self.fetch_pass(base_pass(self._config), lambda node: node).values())
+
+    def fetch_pass(
+        self, spec: PassSpec, reduce: Callable[[dict[str, Any]], T | None]
+    ) -> dict[str, T]:
+        size = spec.page_size
+        for restart in range(MAX_PAGE_RESTARTS + 1):
+            try:
+                return self._run_pass(spec, size, reduce)
+            except ResponseTooLargeError as exc:
+                if size == 1 or restart == MAX_PAGE_RESTARTS:
+                    raise TaniumError(
+                        f"{spec.name} pass: {exc}; retried down to page size {size}"
+                    ) from exc
+                size = max(1, size // 2)
+                logger.warning(
+                    "%s pass: response too large, restarting at page size %d", spec.name, size
+                )
+        raise AssertionError("restart loop always returns or raises")
+
+    def _run_pass(
+        self, spec: PassSpec, size: int, reduce: Callable[[dict[str, Any]], T | None]
+    ) -> dict[str, T]:
+        results: dict[str, T] = {}
+        seen: set[str] = set()
         seen_cursors: set[str] = set()
         cursor: str | None = None
         received = 0
         while True:
-            page = self._fetch_page(cursor)
+            page = self._fetch_page(spec, size, cursor)
             received += len(page["edges"])
             for edge in page["edges"]:
                 node = edge["node"]
-                nodes.setdefault(str(node["id"]), node)
+                if str(node["id"]) in seen:
+                    continue
+                seen.add(str(node["id"]))
+                reduced = reduce(node)
+                if reduced is not None:
+                    results[str(node["id"])] = reduced
             info = page["pageInfo"]
             if not info["hasNextPage"]:
                 break
@@ -104,16 +84,16 @@ class TaniumClient:
             if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                 raise TaniumError(f"pagination did not advance past cursor {cursor!r}")
             seen_cursors.add(cursor)
-        if received > len(nodes):
-            logger.warning("dropped %d duplicate endpoint rows from Tanium", received - len(nodes))
-        logger.info("fetched %d endpoints from Tanium", len(nodes))
-        return list(nodes.values())
+        if received > len(seen):
+            logger.warning("dropped %d duplicate endpoint rows from Tanium", received - len(seen))
+        logger.info("%s pass: %d endpoints, %d with data", spec.name, len(seen), len(results))
+        return results
 
-    def _fetch_page(self, cursor: str | None) -> dict[str, Any]:
-        variables = {"first": self._config.page_size, "after": cursor}
-        body = self._post({"query": self._query, "variables": variables})
-        page = _endpoints_page(body, self._config.sensors.configured())
-        logger.debug("fetched a page of %d endpoints", len(page["edges"]))
+    def _fetch_page(self, spec: PassSpec, size: int, cursor: str | None) -> dict[str, Any]:
+        variables = {"first": size, "after": cursor}
+        body = self._post({"query": spec.query, "variables": variables})
+        page = _endpoints_page(body, spec)
+        logger.debug("%s pass: page of %d endpoints", spec.name, len(page["edges"]))
         return page
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -158,13 +138,15 @@ def _decode(response: requests.Response) -> dict[str, Any]:
     return body
 
 
-def _endpoints_page(body: dict[str, Any], sensor_names: list[str]) -> dict[str, Any]:
+def _endpoints_page(body: dict[str, Any], spec: PassSpec) -> dict[str, Any]:
     raw_errors = body.get("errors")
     errors = [error for error in raw_errors if isinstance(error, dict)] if raw_errors else []
     data = body.get("data")
     page = data.get("endpoints") if isinstance(data, dict) else None
     if page is None:
-        raise TaniumError(_failure_message(errors, sensor_names))
+        message = _failure_message(errors, spec)
+        error_type = ResponseTooLargeError if "ResourceExhausted" in message else TaniumError
+        raise error_type(message)
     for error in errors:
         logger.warning(
             "Tanium partial error: %s (path %s)", error.get("message"), error.get("path")
@@ -189,18 +171,18 @@ def _require_page_shape(page: Any) -> None:
             raise TaniumError("Tanium returned an edge without a node id")
 
 
-def _failure_message(errors: list[dict[str, Any]], sensor_names: list[str]) -> str:
+def _failure_message(errors: list[dict[str, Any]], spec: PassSpec) -> str:
     messages = "; ".join(str(error.get("message")) for error in errors) or "no data returned"
     hints = []
-    rejected = _rejected_sensors(errors, sensor_names)
+    rejected = _rejected_sensors(errors, list(spec.sensors))
     if rejected:
         hints.append(
             f"sensor(s) {rejected} rejected: check the TANIUM_SENSOR_* names on this tenant"
         )
     if "Cannot query field" in messages:
-        hints.append("a queried field is not exposed: try TANIUM_SKIP_FIELDS")
+        hints.append(f"a queried field is not exposed: {spec.field_hint or 'check the module'}")
     if "ResourceExhausted" in messages:
-        hints.append("response too large: lower TANIUM_PAGE_SIZE")
+        hints.append("response too large: lower the page size for this pass")
     return f"Tanium query failed: {messages}" + "".join(f" ({hint})" for hint in hints)
 
 
